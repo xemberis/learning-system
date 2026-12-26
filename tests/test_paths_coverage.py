@@ -24,7 +24,7 @@ import yaml
 from core.paths import load_all_paths
 from scripts.audit_paths_prereq import audit
 
-NEW_PATH_IDS = {"cpp_foundation", "python_advanced", "r_advanced"}
+NEW_PATH_IDS = {"ai_product", "python_advanced", "r_advanced"}
 
 
 def _path_files():
@@ -60,6 +60,7 @@ def _referenced():
     for _key, ms in _path_updates():
         for m in ms:
             refs.update(m.get("topics") or [])
+            refs.update(pid.rsplit("/", 1)[0] for pid in (m.get("problem_ids") or []))
     return refs
 
 
@@ -77,11 +78,9 @@ def test_path引用的topic必须真的存在():
     assert dangling == [], f"path 引用了磁盘上不存在的 topic：{dangling}"
 
 
-def test_cpp语言所有topic都被引用_D5前为0之13():
-    disk = {t for t in _disk_topics() if t.startswith("cpp/")}
-    refs = _referenced()
-    assert disk, "cpp 下没扫到任何 topic"
-    assert disk <= refs, f"cpp 未被任何 path 引用的 topic：{sorted(disk - refs)}"
+def test_cpp课件归档后不残留路径引用():
+    assert "cpp_foundation" not in {p.id for p in load_all_paths()}
+    assert not any(t.startswith("cpp/") for t in _disk_topics() | _referenced())
 
 
 def test_prereq必须存在且无环():

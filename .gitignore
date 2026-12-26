@@ -19,3 +19,8 @@ data/*.db-shm
 data/*.db-wal
 /tmp/
 /.judge_plain_txn/
+frontend/node_modules/
+frontend/.vite/
+
+# 2026-12-26 防止根目录 .env 误入
+.env

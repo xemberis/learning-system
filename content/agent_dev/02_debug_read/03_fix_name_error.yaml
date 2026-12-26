@@ -2,6 +2,7 @@ title: "改 NameError"
 topic: "02_debug_read"
 difficulty: 2
 tags: ["debug", "fix"]
+output_spacing: numeric
 statement: |
   下面的代码有个 NameError——`scor` 没定义（拼错了）。
   请改正后让它输出 `85`。

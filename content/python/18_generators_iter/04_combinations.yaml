@@ -2,6 +2,7 @@ title: "itertools.combinations 数组合"
 topic: "18_generators_iter"
 difficulty: 2
 tags: ["itertools", "combinations"]
+output_spacing: numeric
 statement: |
   从 `[1, 2, 3, 4, 5]` 中选 3 个的组合数有多少？请用 `itertools.combinations` 算。
 

@@ -2,6 +2,7 @@ title: "判断系数显著性"
 topic: "22_statsmodels"
 difficulty: 4
 tags: ["statsmodels", "p-value", "significance"]
+output_spacing: structured
 statement: |
   对以下数据做多元回归（y ~ x1 + x2）：
 

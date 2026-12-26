@@ -17,7 +17,7 @@ starter_code: |
   import pandas as pd
 rubric:
   - "正确读取 sales_data.csv 并按 department 分组"
-  - "同时聚合 salary 均值与 bonus 总和（agg 一次完成）"
+  - "同时聚合 salary 均值与 bonus 总和（一次 agg 或分开计算后按部门合并均可）"
   - "结果列名恰为 mean_salary 与 total_bonus"
 reference_answer: |
   import pandas as pd

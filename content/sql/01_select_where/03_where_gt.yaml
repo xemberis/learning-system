@@ -3,7 +3,7 @@ topic: "01_select_where"
 difficulty: 1
 tags: ["where", "comparison"]
 statement: |
-  查询 `students` 表中 `score > 80` 的学生，只返回 `name` 和 `score` 两列。
+  查询 `students` 表中 `score > 80` 的学生，只返回 `name` 和 `score` 两列，按 id 升序。
 starter_code: |
   -- SELECT name, score FROM students WHERE ...
 setup_sql: |
@@ -12,7 +12,8 @@ setup_sql: |
 expected_rows:
   - ["Alice", 92]
   - ["Bob", 87]
+  - ["Eve", 95]
 hints:
   - "WHERE score > 80 负责行过滤"
   - "只取两列：SELECT name, score"
-  - "验证时对照 expected_rows：Cathy 75、David 60 应被过滤掉"
+  - "按 id 升序检查结果，Cathy 75、David 60 都应该被过滤掉"

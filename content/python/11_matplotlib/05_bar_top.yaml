@@ -2,6 +2,7 @@ title: "柱状排序后输出最大类"
 topic: "11_matplotlib"
 difficulty: 2
 tags: ["plot", "argmax"]
+output_spacing: fields
 statement: |
   各部门人数：HR=10, Eng=25, Sales=15, Mkt=8。画柱状图保存 `top.png`，再输出**人数最多的部门名**（应为 `Eng`）。
 starter_code: |

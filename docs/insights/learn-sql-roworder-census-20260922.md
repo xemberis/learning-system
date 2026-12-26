@@ -1,5 +1,7 @@
 # learning SQL 多行题行序判读普查（l922-129，2026-09-22，只读零改动）
 
+> 2026-12-12 更新：K-2 已处理。多行题需要最外层 ORDER BY，并按题面逐行核对结果。原来的预期失败已替换为真实判题器测试，覆盖现有 60 题及 46 道多行题的省略排序反例。执行 `python -m pytest tests/test_sql_roworder_fragile.py -q` 可复核。下文保留 9 月的原始快照。
+
 - 任务：`l922-129-sql-roworder-census`（执行班 qoder-executor-20260922-0000-learn10，软预算 35 分钟）
 - 取数时点：HEAD `157d201`（工作树另有本班 l922-127/128 两件在制），题库 `content/sql/*/*.yaml` **54 题**
 - **本单零改动生产内容**：未改任何题面 yaml、未改 `core/judge.py`、未给任何 SQL 加 `ORDER BY`。

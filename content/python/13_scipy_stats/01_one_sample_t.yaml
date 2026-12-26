@@ -2,6 +2,7 @@ title: "单样本 t 检验"
 topic: "13_scipy_stats"
 difficulty: 2
 tags: ["scipy", "ttest_1samp"]
+output_spacing: numeric
 statement: |
   班级 5 个学生分数 [85,92,78,88,95]。请用 `ttest_1samp` 检验"均值是否显著不等于 80"。
   输出 p 值（保留 4 位小数）。

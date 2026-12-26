@@ -2,6 +2,7 @@ title: "写一个 add 函数"
 topic: "04_functions"
 difficulty: 1
 tags: ["def", "return"]
+output_spacing: numeric
 statement: |
   请定义一个名叫 `add` 的函数，它接受两个整数参数 `a` 和 `b`，**返回**它们的和。
   然后从标准输入读两个空格分隔的整数，调用 `add` 并 `print` 结果。

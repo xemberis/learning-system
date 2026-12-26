@@ -2,6 +2,7 @@ title: "画折线图并输出最大值"
 topic: "11_matplotlib"
 difficulty: 1
 tags: ["plot", "line"]
+output_spacing: numeric
 statement: |
   请画 y=[3,5,4,7,6] 的折线图保存到 `line.png`，**然后输出 y 的最大值**（应为 7）。
 starter_code: |

@@ -2,6 +2,7 @@ title: "圆面积函数"
 topic: "04_functions"
 difficulty: 2
 tags: ["def", "math"]
+output_spacing: numeric
 statement: |
   请定义一个 `area_of_circle(r)` 函数，参数是半径 `r`，**返回**圆面积 `π × r²`。
   本题里 π 取 **3.14159**（不要用 math.pi）。

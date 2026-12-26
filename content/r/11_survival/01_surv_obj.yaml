@@ -10,11 +10,11 @@ starter_code: |
   suppressMessages(library(survival))
   time <- c(12, 24, 8, 36, 5, 18)
   event <- c(1, 0, 1, 0, 1, 1)
-  # cat sum(event)
+  # 从 Surv 对象的 status 列计数
 
 expected_output: |
   4
 hints:
-  - "cat(sum(event), \"\\n\")"
-  - "Surv 对象用于后续 survfit/coxph"
+  - "cat(sum(s[, \"status\"] == 1), \"\\n\")"
+  - "s <- Surv(time, event) 构造对象，s[, 'status'] 是事件指示值"
   - "sum(event) 数 1 的个数"

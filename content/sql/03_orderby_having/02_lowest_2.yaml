@@ -3,7 +3,8 @@ topic: "03_orderby_having"
 difficulty: 2
 tags: ["order-by", "limit"]
 statement: |
-  查出 `students` 表中**成绩最低的 2 名学生**，输出 `name, score` 两列。
+  查出 `students` 表中**成绩最低的 2 名学生**，按 score 升序输出 `name, score` 两列。
+  本题的成绩互不相同。
 
   期望返回 2 行（David 60、Cathy 75）。
 starter_code: |

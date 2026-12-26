@@ -2,14 +2,15 @@ title: "透视表分析离职率"
 topic: "20_hr_pandas"
 difficulty: 3
 tags: ["pandas", "pivot_table", "hr"]
+output_spacing: structured
 statement: |
   给定员工数据 DataFrame，包含列 department、gender、left（1=离职, 0=在职）。
 
   用 pandas 的 pivot_table 计算每个部门各性别的离职率。
   输出格式（按部门名排序）：
   部门 女 男
-  HR 0.20 0.10
-  Tech 0.15 0.25
+  HR 0.50 0.25
+  Tech 0.25 0.50
 
   用以下测试数据构造 DataFrame：
   data = [

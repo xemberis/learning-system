@@ -1,19 +1,23 @@
 import logging
+import sqlite3
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from core.ai_review import review, grade_open_answer, is_degraded_feedback
-from core.progress import ProgressDAO
-from core.runners.cpp_runner import CppRunner
+from core.ai_review import review, grade_open_answer, is_degraded_feedback, local_feedback
+from core.config import ai_disabled
+from core.progress import DuplicateAttempt, ProgressDAO, submission_day
 from core.runners import error_feedback
 from core.runners.python_runner import PythonRunner
 from core.runners.r_runner import RRunner
 from core.runners.sql_runner import SQLRunner
+from core.sql_equivalence import compare_sql_rows
+from core.agent_equivalence import equivalent_agent_output
+from core.r_equivalence import r_outputs_equivalent
+from core.output_equivalence import equivalent_tip
 import hashlib
 import re
 
-# l1006-03/l1004-07②：submission 幂等窗口——同 (lang, pid, code) 在窗口内的重复提交
-# 返回首次判定、不重复计分（SRS/结算/事件零推进）。
+# 同一课程、同一道题在窗口内连续提交相同内容时，重放上次判定，不重复计分。
 SUBMISSION_IDEMPOTENCY_WINDOW_MIN = 10
 
 
@@ -24,10 +28,19 @@ logger = logging.getLogger(__name__)
 _RUNNERS = {
     "python": PythonRunner(),
     "sql": SQLRunner(),
-    "cpp": CppRunner(),
     "r": RRunner(),
     "agent_dev": PythonRunner(),
 }
+
+
+@dataclass(frozen=True)
+class PendingSave:
+    lang: str
+    pid: str
+    code: str
+    difficulty: int
+    grade: Optional[dict] = None
+    submitted_at: Optional[str] = None
 
 
 @dataclass
@@ -38,6 +51,14 @@ class JudgeResult:
     expected_display: str
     actual_display: str
     diff_hint: str = ""
+    retryable: bool = False  # 未评判也未计分，允许原样重试。
+    pending_save: Optional[PendingSave] = None  # 评判已完成，只需补存，不重复运行代码。
+    replayed: bool = False
+    test_count: int = 0
+    passed_count: int = 0
+    retry_notice: str = ""
+    history_only: bool = False
+    attempt_id: Optional[int] = None
 
 
 def _to_problem_dict(problem) -> dict:
@@ -51,7 +72,8 @@ def _to_problem_dict(problem) -> dict:
             "id", "title", "statement", "expected_output",
             "expected_rows", "setup_sql", "tests", "starter_code",
             "difficulty", "topic", "hints",
-            "judge_mode", "rubric", "reference_answer",
+            "judge_mode", "rubric", "reference_answer", "output_spacing",
+            "sql_order", "sql_tie_columns", "sql_decimal_columns",
         )
     }
 
@@ -173,27 +195,27 @@ def _row_feedback(lang: str, run_result, detail: Optional[str] = None) -> str:
     return out
 
 
-def _check_recommendation_completed(d: ProgressDAO, lang: str, pid: str) -> None:
+def _check_recommendation_completed(d: ProgressDAO, lang: str, pid: str, submitted_at=None) -> None:
     """If this problem was previously recommended, emit recommendation_completed with full attribution."""
     try:
         row = d.conn.execute(
             "SELECT payload_json FROM learning_events "
             "WHERE event_type='recommendation_shown' AND lang=? AND problem_id=? "
-            "ORDER BY rowid DESC LIMIT 1",
-            (lang, pid)
+            "AND (? IS NULL OR julianday(created_at) <= julianday(?)) "
+            "ORDER BY julianday(created_at) DESC, rowid DESC LIMIT 1",
+            (lang, pid, submitted_at, submitted_at)
         ).fetchone()
         if row:
             import json
             # ③（l1006-03/l1004-07 D3 面）：当日同题已有 completed 则跳过——1 shown : 1 completed
-            from datetime import date as _date
             already = d.conn.execute(
                 "SELECT COUNT(*) FROM learning_events WHERE event_type='recommendation_completed' "
                 "AND lang=? AND problem_id=? AND local_date=?",
-                (lang, pid, _date.today().isoformat())).fetchone()[0]   # 本地日期＝写侧口径（date('now') 是 UTC，时区坑）
+                (lang, pid, submission_day(submitted_at).isoformat())).fetchone()[0]
             if already:
                 return
             payload = json.loads(row[0]) if row[0] else {}
-            d.emit_event("recommendation_completed", lang=lang, problem_id=pid,
+            d.emit_event("recommendation_completed", lang=lang, problem_id=pid, submitted_at=submitted_at,
                          payload={
                              "recommendation_id": payload.get("recommendation_id", ""),
                              "reason_code": payload.get("reason_code", ""),
@@ -206,45 +228,173 @@ def _check_recommendation_completed(d: ProgressDAO, lang: str, pid: str) -> None
         logger.warning("judge telemetry post failed", exc_info=True)
 
 
+def _replayed_result(passed: bool, feedback: str) -> JudgeResult:
+    return JudgeResult(
+        passed=passed, run_result=None, replayed=True,
+        ai_feedback=feedback or "与刚才的提交相同（未重复计分）",
+        expected_display="", actual_display="",
+        diff_hint=f"重复提交未重复计分（与本题 {SUBMISSION_IDEMPOTENCY_WINDOW_MIN} 分钟内的上次提交相同）",
+    )
+
+
 def _record_attempt(lang: str, pid: str, code: str, passed: bool,
                     feedback: str, dao: Optional[ProgressDAO],
-                    difficulty: int = 3, llm_degraded: bool = False) -> None:
-    """统一的作答持久化：run 题和开放题共用，避免两处逻辑漂移。"""
-    if not pid:
-        return
-    if pid.startswith("AI_VARIANT::"):
-        # AI 变式题不落库：伪 ID 写进 attempts/problems_status 会污染
-        # 错题本、进度统计、间隔复习与成就（幽灵条目 + 死按钮）
-        return
+                    difficulty: int = 3, llm_degraded: bool = False,
+                    *, grade: Optional[dict] = None, dedup_minutes: int = 0,
+                    submitted_at=None) -> tuple[bool, bool]:
+    saved, history_only, _attempt_id = _record_attempt_with_id(
+        lang, pid, code, passed, feedback, dao, difficulty, llm_degraded,
+        grade=grade, dedup_minutes=dedup_minutes, submitted_at=submitted_at,
+    )
+    return saved, history_only
+
+
+def _record_attempt_with_id(lang: str, pid: str, code: str, passed: bool,
+                            feedback: str, dao: Optional[ProgressDAO],
+                            difficulty: int = 3, llm_degraded: bool = False,
+                            *, grade: Optional[dict] = None, dedup_minutes: int = 0,
+                            submitted_at=None) -> tuple[bool, bool, Optional[int]]:
+    """保存判题、题目进度、复习排期与评分维度。统计事件失败不能误报为进度丢失。"""
+    if not pid or pid.startswith("AI_VARIANT::"):
+        return True, False, None
     own_dao = dao is None
     d = dao or ProgressDAO()
     try:
-        # l1012-02（决议#6 原子包）：三写合一事务——attempt+status+review 同包
-        attempt_id = d.record_attempt_and_status(lang, pid, code, passed, feedback,
-                                                 update_review=True, difficulty=difficulty)
-        # ④payload 归一（222f#3）：发射点 A 补 attempt_id，与 backfill_events 形态一致；
-        # ③事件当日去重（l1004-07）：code_hash 当日同键跳过，报表 1:N→1:1（SRS/attempts 不动）。
+        attempt_id, history_only = d.record_judgement(
+            lang, pid, code, passed, feedback, update_review=True, difficulty=difficulty,
+            rubric=grade, dedup_minutes=dedup_minutes, submitted_at=submitted_at,
+        )
+    except DuplicateAttempt:
+        if own_dao:
+            d.close()
+        raise
+    except Exception:
+        if own_dao:
+            d.close()
+        logger.warning("record_judgement failed", exc_info=True)
+        return False, False, None
+    try:
+        if grade is not None:
+            score = grade.get("score")
+            dims = grade.get("dimensions") or []
+            uncertain_dims = sum(1 for item in dims if isinstance(item, dict) and item.get("status") == "uncertain")
+            evidence_dims = sum(1 for item in dims if isinstance(item, dict) and str(item.get("evidence") or "").strip())
+            payload = {
+                "passed": passed,
+                "degraded": score is None or not dims,
+                "attempt_id": attempt_id,
+                "needs_review": bool(grade.get("needs_review")),
+                "must_pass_failed": bool(grade.get("must_pass_failed")),
+                "uncertain_dimensions": uncertain_dims,
+                "evidence_grounded_dims": evidence_dims,
+            }
+            if grade.get("prompt_version"):
+                payload["prompt_version"] = grade["prompt_version"]
+            if score is not None:
+                payload["score"] = score
+            d.emit_event("ai_open_scored", lang=lang, problem_id=pid, payload=payload, submitted_at=submitted_at)
+            return True, history_only, attempt_id
         code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()[:16]
-        # ①l1006-04/l1004-08 C 案：降级态结构化入事件位（attempts 计数零变化）
         d.emit_event("attempt_submitted", lang=lang, problem_id=pid,
                      payload={"passed": passed, "attempt_id": attempt_id, "code_hash": code_hash,
                               "llm_degraded": llm_degraded},
-                     dedup_code_hash=code_hash)
+                     dedup_code_hash=code_hash, submitted_at=submitted_at)
         event_type = "problem_passed" if passed else "problem_failed"
         d.emit_event(event_type, lang=lang, problem_id=pid,
                      payload={"attempt_id": attempt_id, "code_hash": code_hash},
-                     dedup_code_hash=code_hash)
+                     dedup_code_hash=code_hash, submitted_at=submitted_at)
         if passed:
-            _check_recommendation_completed(d, lang, pid)
-    except Exception as e:
-        logger.warning("record_attempt_and_status failed: %s", e)
+            _check_recommendation_completed(d, lang, pid, submitted_at)
+    except Exception:
+        logger.warning("judge telemetry failed after progress was saved", exc_info=True)
     finally:
         if own_dao:
             d.close()
+    return True, history_only, attempt_id
+
+
+def save_judgement(result: JudgeResult, dao: Optional[ProgressDAO]) -> JudgeResult:
+    """只重试保存原判定，不再运行提交的代码或请求 AI。"""
+    pending = result.pending_save
+    if pending is None:
+        return result
+    try:
+        saved, result.history_only, attempt_id = _record_attempt_with_id(
+            pending.lang, pending.pid, pending.code, result.passed, result.ai_feedback, dao,
+            pending.difficulty, llm_degraded=is_degraded_feedback(result.ai_feedback),
+            grade=pending.grade, dedup_minutes=SUBMISSION_IDEMPOTENCY_WINDOW_MIN if dao is not None else 0,
+            submitted_at=pending.submitted_at,
+        )
+    except DuplicateAttempt as replay:
+        return _replayed_result(replay.passed, replay.feedback)
+    if saved:
+        result.pending_save = None
+        result.attempt_id = attempt_id
+    return result
 
 
 def _run_test_cases(runner, lang: str, code: str, pdict: dict) -> tuple:
-    """执行所有 test cases，返回 (passed, last_run_result, diff_hint)。
+    """兼容现有三元组调用方，判题页另外展示本次实际执行的测试组。"""
+    return _evaluate_cases(runner, lang, code, pdict)[:3]
+
+
+def _expected_output(case: dict, problem: dict) -> str:
+    value = case.get("expected_output")
+    if value is None:
+        value = problem.get("expected_output")
+    return "" if value is None else str(value)
+
+
+LOCAL_TIP_PREFIX = "本机提示："
+
+
+def _spacing_key(text: str, mode: str) -> str:
+    """只处理题目允许的横向间距。保留换行、字段边界和所有非空格字符。"""
+    if mode == "after_comma":
+        return re.sub(r", *", ",", text.strip(" "))
+    if mode == "fields":
+        return "\n".join(re.sub(r" +", " ", line.strip(" ")) for line in text.split("\n"))
+    return text
+
+
+def _output_difference(expected: str, actual: str, mode: str) -> tuple[bool, str, bool]:
+    """仅在运行成功且文本不同时调用。返回是否通过、提示和是否只需本地提示。"""
+    target, got = _spacing_key(expected, mode), _spacing_key(actual, mode)
+    if target == got:
+        if mode == "after_comma":
+            if actual.strip(" ") == expected.strip(" "):
+                return True, "行首或行尾多了空格，去掉后会更整齐。", True
+            tip = "少了一个空格" if ", " not in actual else "多了空格"
+            return True, f"逗号后{tip}。英文逗号后通常留一个空格，读起来更自然。", True
+        return True, "内容和顺序都对。每项之间留一个空格就够了，行首和行尾不用加空格。", True
+    if target.isascii() and got.isascii() and target.lower() == got.lower():
+        if mode == "after_comma":
+            letter = next(a for a, b in zip(got, target) if a != b)
+            change = "大写" if letter.islower() else "小写"
+            return False, f"单词拼对了。先把字母 {letter} 改成{change}，再对照两个单词的大小写。", True
+        return False, "请对照题面检查英文字母的大小写。", True
+    if mode == "after_comma":
+        if _spacing_key(actual.replace("，", ",").replace("！", "!"), mode) == target:
+            return False, "请把中文全角标点换成英文半角标点。", True
+        if got + "!" == target:
+            return False, "文字写对了，末尾还需要一个英文感叹号。", True
+        if got == target.replace(",", "") or got == target.replace(",", " "):
+            return False, "两个词之间还需要一个英文逗号。", True
+        if got.replace(" ", "") == target:
+            return False, "文字和标点都对。单词中间和标点前不需要空格。", True
+    if expected.split() == actual.split():
+        if [line.split() for line in expected.split("\n")] != [line.split() for line in actual.split("\n")]:
+            return False, "内容顺序正确，请检查每行在哪里换行。", True
+        return False, "各项内容相同，请检查行首、行尾和各项之间的空白。", True
+    if not actual and expected:
+        return False, "程序运行结束了，但没有输出。请检查是否打印了结果。", False
+    if mode == "after_comma":
+        return False, "输出与期望不一致。请对照题面检查单词拼写和标点。", False
+    return False, "输出与期望不一致。请用题目示例检查计算结果和输出顺序。", False
+
+
+def _evaluate_cases(runner, lang: str, code: str, pdict: dict) -> tuple:
+    """返回判定、最后输出、差异提示、组号（从 1 开始）和是否只需本地提示。
 
     防踩注记（l1010-32，l1007-01 遗留登记）：stdin 超 _MAX_STDIN_BYTES（1MB）时
     runner 侧 _safe_stdin 会在截断流尾部追加可见标记行——标记行进学生程序 stdin
@@ -262,6 +412,8 @@ def _run_test_cases(runner, lang: str, code: str, pdict: dict) -> tuple:
     passed = True
     last_run_result = None
     diff_hint = ""
+    local_tip = False
+    mode = pdict.get("output_spacing") or "exact"
 
     for ti, tc in enumerate(test_cases):
         tc = tc or {}
@@ -274,39 +426,62 @@ def _run_test_cases(runner, lang: str, code: str, pdict: dict) -> tuple:
             if case_run.rows is not None:
                 actual_rows = [list(r) for r in case_run.rows]
                 expected_rows = [list(r) for r in pdict["expected_rows"]]
-                if not _rows_equal(actual_rows, expected_rows):
-                    passed = False
-                    if len(actual_rows) != len(expected_rows):
-                        diff_hint = f"行数：实际 {len(actual_rows)} / 期望 {len(expected_rows)}"
-                    else:
-                        r_i, c_i, _av, ev = _first_diff_cell(actual_rows, expected_rows)
-                        # K-3（154241 验收③）：逐格 oracle 不给值，只给坐标与该列类型——
-                        # 「实际 Alice / 期望 1」可被反复提交逐格试探重建整个结果集
-                        diff_hint = (f"第 {r_i} 行第 {c_i} 列与期望不一致（该列类型＝{_type_cn(ev)}）。"
-                                     f"请检查 SELECT 字段顺序与 ORDER BY。")
+                passed, diff_hint = compare_sql_rows(
+                    actual_rows, expected_rows, code,
+                    order=pdict.get("sql_order") or "auto",
+                    tie_columns=pdict.get("sql_tie_columns") or (),
+                    decimal_columns=pdict.get("sql_decimal_columns") or (),
+                )
+                if not passed:
                     break
+                if actual_rows != expected_rows:
+                    local_tip = True
+                    diff_hint = "查询结果符合本题要求。数值的显示方式或允许并列的行序可以不同。"
             else:
                 passed = False
                 diff_hint = "SQL 执行失败：" + _row_feedback(lang, case_run)
                 break
         else:
-            # 期望输出可能合法为空串：必须用 is not None，不能 or（空串会误回退到题目级期望）
-            case_expected_out = tc["expected_output"] if tc.get("expected_output") is not None \
-                else pdict.get("expected_output") or ""
-            expected_out = _normalize(str(case_expected_out), lang)
-            actual_out = _normalize(case_run.stdout, lang)
-            case_passed = case_run.ok and (expected_out == actual_out)
-            if not case_passed:
-                passed = False
-                if case_run.ok:
-                    diff_hint = "输出与期望不一致，注意空格、大小写、标点和换行。"
-                else:
-                    diff_hint = f"运行错误：{_row_feedback(lang, case_run)}"
+            # R 的下标、引号和向量续行需要在原始输出上判断。
+            expected_out = _normalize(_expected_output(tc, pdict))
+            actual_out = _normalize(case_run.stdout)
+            if not case_run.ok:
+                passed, local_tip = False, False
+                diff_hint = f"运行错误：{_row_feedback(lang, case_run)}"
+            elif lang == "r":
+                passed = r_outputs_equivalent(case_run.stdout or "", _expected_output(tc, pdict), pdict.get("id") or "")
+                if passed and actual_out == expected_out:
+                    continue
+                local_tip = passed
+                diff_hint = ("结果相同。R 的打印前缀、对齐或数值写法可以不同。" if passed else
+                             "输出与期望不一致。请检查数值、分组顺序和题目要求的输出行数。")
+                if pdict.get("id") == "r/01_vectors_and_basics/01_hello_world":
+                    diff_hint = ("问候语正确。英文逗号后通常留一个空格。" if passed else
+                                 "请用 cat 输出一行问候语，检查大小写和标点，避免额外的空行、引号或 [1] 前缀。")
+            elif actual_out == expected_out:
+                continue
+            elif lang == "agent_dev" and equivalent_agent_output(pdict.get("id") or "", expected_out, actual_out):
+                passed, local_tip = True, True
+                diff_hint = "你的写法也符合本题要求，可以和参考写法对照。"
+            elif (lang == "python" and isinstance(tc.get("equivalent_output"), str)
+                  and _spacing_key(actual_out, mode) == _spacing_key(_normalize(tc["equivalent_output"]), mode)):
+                passed, local_tip = True, True
+                diff_hint = tc.get("equivalent_hint") or "你的输出是本题接受的另一种答案。"
+            elif lang in ("python", "agent_dev") and (tip := equivalent_tip(actual_out, expected_out, mode)):
+                passed, diff_hint, local_tip = True, tip, True
+            elif lang == "python":
+                passed, diff_hint, local_tip = _output_difference(expected_out, actual_out, mode)
+            else:
+                passed, local_tip = False, False
+                diff_hint = "输出与期望不一致，注意空格、大小写、标点和换行。"
+            if not passed:
                 if len(test_cases) > 1:
                     diff_hint = f"第 {ti+1} 组测试未通过——" + diff_hint
                 break
+            if len(test_cases) > 1:
+                diff_hint = f"第 {ti+1} 组：" + diff_hint
 
-    return passed, last_run_result, diff_hint
+    return passed, last_run_result, diff_hint, ti + 1, local_tip
 
 
 def _type_cn(v) -> str:
@@ -337,19 +512,37 @@ def _build_display(lang: str, pdict: dict, run_result, passed: bool = True) -> t
             else ((run_result.stdout or "") if run_result else "(空)")
         ) or "(空)"
     else:
-        expected_text = _normalize(pdict.get("expected_output") or "", lang) or "(空)"
+        expected_text = _normalize(_expected_output({}, pdict))
         if passed:
-            expected_display = expected_text
+            expected_display = expected_text or "(空)"
         else:
             n_lines = len(expected_text.splitlines())
             expected_display = (f"期望 {n_lines} 行 / {len(expected_text)} 字符"
                                 f"（未通过时只显示规模，答对后展示全量对照）")
-        actual_display = _normalize(run_result.stdout if run_result else "", lang) or "(空)"
+        actual_display = _normalize(run_result.stdout if run_result else "") or "(空)"
     return expected_display, actual_display
 
 
-def judge(lang: str, problem, code: str, dao: Optional[ProgressDAO] = None) -> JudgeResult:
+def _r_dependency_notice(problem: dict, result) -> str:
+    """A missing course dependency is not a failed student attempt."""
+    stderr = result.stderr or ""
+    if getattr(result, "error_kind", "") == "sandbox" and "未检测到 Rscript" in stderr:
+        return "本机未找到 Rscript，暂时无法运行。这次不记错，配置好 R 后可原样重试。"
+    missing = re.search(
+        r"(?:there is no package called|不存在叫|没有叫)\s*['‘“\"]([A-Za-z][\w.]*)['’”\"]", stderr
+    )
+    if missing:
+        name = missing[1]
+        if re.search(r"\blibrary\s*\(\s*['\"]?" + re.escape(name) + r"['\"]?\s*\)",
+                     problem.get("starter_code") or ""):
+            return f"本机缺少题目使用的 R 包 {name}。本次未计分，安装该包后可原样重试。"
+    return ""
+
+
+def judge(lang: str, problem, code: str, dao: Optional[ProgressDAO] = None, *,
+          pause_ai: bool = False) -> JudgeResult:
     pdict = _to_problem_dict(problem)
+    pause_ai = pause_ai or ai_disabled()
 
     if not (code or "").strip():
         # 空代码：直接友好拒绝，四语言行为统一（此前 Python/R 空代码会"通过"）。
@@ -362,28 +555,35 @@ def judge(lang: str, problem, code: str, dao: Optional[ProgressDAO] = None) -> J
         )
 
     pid = pdict.get("id") or ""
+    if pdict.get("judge_mode") == "self_check":
+        # 文字解释不能交给 Python 运行器，也不调用模型代替学员自评。
+        return JudgeResult(False, None, "请在本题核对表中完成自评。", "", "", retryable=True)
+    if "本机试学" in (pdict.get("tags") or []):
+        pause_ai = True
+    submitted_at = None
     if dao is not None and pid and not pid.startswith("AI_VARIANT::"):
         # 幂等查询仅在调用方显式传 dao 时启用（生产 UI 主路传 dao；
         # dao=None 的测试/脚本路径不自开库——A5①闸），
-        d0 = dao
-        if True:
-            recent = d0.conn.execute(
-                "SELECT passed, ai_feedback FROM attempts "
-                "WHERE lang=? AND problem_id=? AND code=? "
-                "AND ts >= datetime('now', ?) ORDER BY id DESC LIMIT 1",
-                (lang, pid, code, f"-{SUBMISSION_IDEMPOTENCY_WINDOW_MIN} minutes"),
-            ).fetchone()
-        if recent is not None:
-            # ②重放：窗口内同题同码 ⇒ 沿用首次判定，零重复计分（安全重试语义）
+        try:
+            submitted_at = dao.submission_time()
+            recent = dao.recent_submission(lang, pid, code, SUBMISSION_IDEMPOTENCY_WINDOW_MIN)
+        except sqlite3.Error:
+            logger.warning("submission history unavailable before judging", exc_info=True)
+            notice = "暂时无法核对最近提交。本次没有执行代码或请求 AI，原作答可稍后重试。"
             return JudgeResult(
-                passed=bool(recent[0]), run_result=None,
-                ai_feedback=recent[1] or "与刚才的提交相同（未重复计分）",
-                expected_display="", actual_display="",
-                diff_hint=f"重复提交未重复计分（{SUBMISSION_IDEMPOTENCY_WINDOW_MIN} 分钟内相同代码）",
+                passed=False, run_result=None, retryable=True, expected_display="", actual_display="",
+                ai_feedback=notice, retry_notice=notice,
             )
+        if recent is not None:
+            return _replayed_result(bool(recent[0]), recent[1])
 
     if pdict.get("judge_mode") == "ai_open":
-        return _judge_open(lang, pdict, answer=code, dao=dao)
+        if pause_ai:
+            return JudgeResult(
+                passed=False, run_result=None, retryable=True, expected_display="", actual_display="",
+                ai_feedback="开放题需要 AI 评分。本次未提交，恢复 AI 后可继续。",
+            )
+        return _judge_open(lang, pdict, answer=code, dao=dao, submitted_at=submitted_at)
 
     if lang not in _RUNNERS:
         return JudgeResult(
@@ -394,24 +594,37 @@ def judge(lang: str, problem, code: str, dao: Optional[ProgressDAO] = None) -> J
         )
 
     runner = _RUNNERS[lang]
-    passed, run_result, diff_hint = _run_test_cases(runner, lang, code, pdict)
-    expected_display, actual_display = _build_display(lang, pdict, run_result, passed)
-    feedback = review(lang, pdict, code, run_result, passed)
+    passed, run_result, diff_hint, case_number, local_tip = _evaluate_cases(runner, lang, code, pdict)
+    if lang == "r" and not passed and not run_result.ok:
+        notice = _r_dependency_notice(pdict, run_result)
+        if notice:
+            return JudgeResult(False, run_result, notice, "", "", retryable=True, retry_notice=notice)
+    cases = pdict.get("tests") or [{}]
+    last_case = cases[case_number - 1] or {}
+    shown_problem = {**pdict, "expected_output": _expected_output(last_case, pdict)}
+    expected_display, actual_display = _build_display(lang, shown_problem, run_result, passed)
+    if local_tip:
+        feedback = LOCAL_TIP_PREFIX + diff_hint
+    elif pause_ai:
+        feedback = local_feedback(lang, passed, getattr(run_result, "stderr", "") or "")
+    else:
+        feedback = review(lang, pdict, code, run_result, passed)
     difficulty = int(pdict.get("difficulty") or 3)
-    _record_attempt(lang, pdict.get("id") or "", code, passed, feedback, dao, difficulty,
-                    llm_degraded=is_degraded_feedback(feedback))
-
-    return JudgeResult(
+    return save_judgement(JudgeResult(
         passed=passed,
         run_result=run_result,
         ai_feedback=feedback,
         expected_display=expected_display,
         actual_display=actual_display,
         diff_hint=diff_hint,
-    )
+        pending_save=PendingSave(lang, pid, code, difficulty, submitted_at=submitted_at),
+        test_count=len(cases),
+        passed_count=case_number if passed else case_number - 1,
+    ), dao)
 
 
-def _judge_open(lang: str, pdict: dict, answer: str, dao: Optional[ProgressDAO] = None) -> JudgeResult:
+def _judge_open(lang: str, pdict: dict, answer: str, dao: Optional[ProgressDAO] = None,
+                submitted_at=None) -> JudgeResult:
     """开放题：交 LLM 按 rubric 评分。LLM 不可用时不记录 attempt（不把基础设施故障算成用户失败）。"""
     res = grade_open_answer(lang, pdict, answer)
     result = JudgeResult(
@@ -421,9 +634,10 @@ def _judge_open(lang: str, pdict: dict, answer: str, dao: Optional[ProgressDAO] 
         expected_display=pdict.get("reference_answer") or "（开放题，无标准答案）",
         actual_display=answer or "(空)",
         diff_hint="",
+        retryable=not res.get("llm_ok"),
     )
     _pid = str(pdict.get("id") or "")
-    if not res.get("llm_ok") and dao is not None and _pid and not _pid.startswith("AI_VARIANT::"):
+    if result.retryable and dao is not None and _pid and not _pid.startswith("AI_VARIANT::"):
         # ②l1006-04/l1004-08 C 案：开放题断线发降级事件（不写 attempt——不把基础设施故障
         # 算成用户失败），断线事故在事件层可对账，与 run 臂口径统一为「可见但不混入计分」。
         try:
@@ -431,33 +645,7 @@ def _judge_open(lang: str, pdict: dict, answer: str, dao: Optional[ProgressDAO] 
                            payload={"reason": "llm_unavailable"})
         except Exception:
             logger.warning("ai_open_degraded emit failed", exc_info=True)
-    if res.get("llm_ok") and not _pid.startswith("AI_VARIANT::"):
-        pid = _pid
-        own_dao = dao is None
-        d = dao or ProgressDAO()
-        try:
-            # l1012-02（决议#6 原子包）：三写合一事务（开放题臂同批）
-            difficulty = int(pdict.get("difficulty") or 3)
-            attempt_id = d.record_attempt_and_status(lang, pid, answer, res["passed"], res["feedback"],
-                                                     update_review=True, difficulty=difficulty)
-            dimensions = res.get("dimensions") or []
-            if dimensions and attempt_id:
-                d.record_rubric_scores(lang, pid, attempt_id, dimensions,
-                                       prompt_version=res.get("prompt_version"),
-                                       model=res.get("model"))
-            # ③l1006-04/l1004-08 C 案：脏 JSON（score=None/维度空）显式 degraded 位——
-            # 统计面按 payload 键过滤，attempts/rubric_scores 零 schema 改动。
-            # l1007-27（l1007-06 遗留 1 C 案落地）：score=None 钳制——payload 不写 score 键
-            # （统计面 SUM/AVG 天然忽略缺键，钳 0 会污染均值）；基线 0 起步（k1007-06 普查空集）。
-            _score = res.get("score")
-            _payload = {"passed": res["passed"],
-                        "degraded": _score is None or not dimensions}
-            if _score is not None:
-                _payload["score"] = _score
-            d.emit_event("ai_open_scored", lang=lang, problem_id=pid, payload=_payload)
-        except Exception as e:
-            logger.warning("_judge_open record failed: %s", e)
-        finally:
-            if own_dao:
-                d.close()
+    if not result.retryable and _pid and not _pid.startswith("AI_VARIANT::"):
+        result.pending_save = PendingSave(lang, _pid, answer, int(pdict.get("difficulty") or 3), res, submitted_at)
+        return save_judgement(result, dao)
     return result

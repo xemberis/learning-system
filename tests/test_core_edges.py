@@ -309,7 +309,7 @@ def test_rows_comparison_tolerates_numeric_types_and_reports_exact_cell():
 
     # 1 与 1.0 数值等价 → 通过
     passed, _, hint = _run_test_cases(
-        RowsRunner([[1], [2.0]]), "sql", "", {"expected_rows": [[1.0], [2]]})
+        RowsRunner([[1], [2.0]]), "sql", "SELECT x FROM t ORDER BY x", {"expected_rows": [[1.0], [2]]})
     assert passed and hint == ""
 
     # 同行列不同 → 给出精确的第 r 行第 c 列坐标；l927-15（K-3）起定位不给值，只给该列类型

@@ -585,6 +585,32 @@ def test_真题库_每行删掉再插回_字节完全相等():
     assert checked == {"run": 76, "ai_open": 16}, checked  # l1028-05 翻钉
 
 
+# 经逐题复算调整的练习固定修订版散列。旧备份仍核验，未修订文件继续逐字节比较。
+_REVIEWED_CONTENT = {
+    "content/r/05_lm_anova/02_lm_r2.yaml": "d800a5b56313193259a146dfc6133dee2de194bcdb7520feed1524f515f53f0c",
+    "content/r/05_lm_anova/03_anova_p.yaml": "0f17f9f649d13dcac5c8435577e3dbfafafd415288e9a7c58945ab773fa553d7",
+    "content/r/06_mixed_apa/01_lmer_fixef.yaml": "c92a2f0f6b46f9be239e60b85dfb7e11e0f9e30a83b0c66ba8039dde33bda692",
+    "content/r/06_mixed_apa/03_cohens_d.yaml": "d6a12e9330677d71d001238041b978739c4d2f99b8a7dd96f0323108ccb7571d",
+    "content/r/06_mixed_apa/04_eta_squared.yaml": "02a166451bbd8e2d32455ad24ec426c2bcd7302674084e1c7a40ad49564ad3d6",
+    "content/r/06_mixed_apa/05_apa_t.yaml": "4edaefda49310c2c70284a534e286c051ac76baf864b91a8b8435217510d978a",
+    "content/r/06_mixed_apa/06_interpret_output.yaml": "d6535eca6dd76d4838a919540fa7af4834c2113ddd6a821b83187e8b03ac74c7",
+    "content/r/07_glm/01_logistic_coef.yaml": "5c4bea296454d7e2034eca5591ad8435ec1b6850a3f160dc9a66d71b2866289f",
+    "content/r/07_glm/02_odds_ratio.yaml": "3d4437027789000e4ba1472046237c2da129876b44cf128cc4cc947a7ae0734d",
+    "content/r/07_glm/03_aic.yaml": "17d6ff455b62be7d23b5d2d02dc72b3513f46f64addb4b5849116ba5f92caf56",
+    "content/r/07_glm/04_predict_prob.yaml": "3c4e033bb97a306eb07a05bc5f1612be6d4f1f4761812673886778e2554dcdbc",
+    "content/r/07_glm/05_pseudo_r2.yaml": "620a2dfb4a2318ffae53e9ec19d715d37c701fbc4f16d2f0f8efc7a717f89e5b",
+    "content/r/11_survival/01_surv_obj.yaml": "f9db032898b32bf947793706817a985c3686fd037e3891332777a962b66f2d8a",
+    "content/r/11_survival/02_survfit_median.yaml": "0170836c907c90a04c9779d25ea09e5f73b9fe40a54b390b12e1517931c31959",
+    "content/r/11_survival/03_logrank.yaml": "7bde6d2dc165c0ac31ef73b081af6bcf60d2b37d6cc524f4fe2f1de36ec56878",
+    "content/r/12_clustering/05_silhouette.yaml": "19a312413e5badcfd38f29e8b71bc79ae79ea9cf3f03f38706415bfb08bc917d",
+    "content/r/13_rmarkdown/01_write_rmd.yaml": "05d703871f7a31b09d08419bc34386fc388b713b1aa59ff9c6aaa802e159c199",
+    "content/r/14_real_world_data/03_clean_dept.yaml": "e3f47764695bdbbb6983ff2f825f62f72bb7c52aa32a918d79e527b6536e0e64",
+    "content/r/14_sem_basics/01_sem_concept.yaml": "3013497bd92f3642f01327d42e34632de40b93931bcd328d71a17762d27b2eeb",
+    "content/r/15_cfa/04_model_comparison.yaml": "5a871ee284032630c03ef5760f290aaa8e35d388d7ac56ef5fbacba8330e7733",
+    "content/r/16_mediation/03_report_mediation.yaml": "eccac6bc36f33a5e67eac9e9ec0a759813fa34e31fb939d7fc6bfe1b0749f85c",
+}
+
+
 def test_真题库_run题现状字节_等于原文加恰一行judge_mode_run():
     """70 道 run 题的现状字节 == 备份的改动前字节 + 恰一行（对照 data/backups 的 pre-D6 基线）。
 
@@ -619,6 +645,11 @@ def test_真题库_run题现状字节_等于原文加恰一行judge_mode_run():
         # 备份自身完整性：manifest 的 sha256 必须对得上（证据链，核原始字节）
         assert hashlib.sha256(old).hexdigest() == manifest[rel], "备份文件被改动：%s" % rel
         new = f.read_bytes()
+        if rel in _REVIEWED_CONTENT:
+            assert hashlib.sha256(_norm_lf(new)).hexdigest() == _REVIEWED_CONTENT[rel], rel
+            assert yaml.safe_load(new)["judge_mode"] == yaml.safe_load(old).get("judge_mode", "run")
+            changed += int(yaml.safe_load(new)["judge_mode"] == "run")
+            continue
         if yaml.safe_load(new.decode("utf-8"))["judge_mode"] == "run":
             assert _norm_lf(new) == _expected_after_insert(_norm_lf(old), MARK_LINE), \
                 "%s 不等于「改动前原文 + 恰一行」（EOL 归一口径）" % rel

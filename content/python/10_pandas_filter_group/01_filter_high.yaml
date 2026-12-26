@@ -2,6 +2,7 @@ title: "筛选高分学生"
 topic: "10_pandas_filter_group"
 difficulty: 1
 tags: ["filter"]
+output_spacing: fields
 statement: |
   对 DataFrame 筛选 `score >= 80` 的行，输出 name 列（保持原顺序，每行一个）。
 

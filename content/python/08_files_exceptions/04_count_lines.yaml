@@ -2,6 +2,7 @@ title: "文件行数"
 topic: "08_files_exceptions"
 difficulty: 2
 tags: ["file", "lines"]
+output_spacing: numeric
 statement: |
   把以下 4 行写入 `data.txt`：
   ```

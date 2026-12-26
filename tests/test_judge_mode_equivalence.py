@@ -21,6 +21,7 @@
 删掉 ai_open 题的 judge_mode 后，归一化值与判分分支**必须**改变；否则上面的
 「等价」就成了恒真断言（判分根本不看 judge_mode 也会通过）。
 """
+from dataclasses import replace
 import glob
 import json
 import shutil
@@ -280,7 +281,7 @@ def test_runner层_全量70题_正确与错误输出双跑逐题一致():
 
 
 def test_runner层_真RRunner实题双跑_逐题RunResult一致():
-    """实题双跑：真 RRunner 代码路径下，两种配置产出的 (passed, RunResult, diff_hint) 全等。"""
+    """实题双跑，比较两种配置的全部判题字段，排除两次进程各自的实测耗时。"""
     real = RRunner()
     has_rscript = bool(shutil.which("Rscript") or real._resolve_rscript())
     run_files = [f for f in _r_files() if _yaml_of(f).get("judge_mode") == RUN]
@@ -291,7 +292,9 @@ def test_runner层_真RRunner实题双跑_逐题RunResult一致():
         missing = {k: v for k, v in explicit.items() if k != "judge_mode"}
         a = judge_mod._run_test_cases(real, "r", CODE, explicit)
         b = judge_mod._run_test_cases(real, "r", CODE, missing)
-        assert a == b, "真 runner 双跑不一致（Rscript=%s）：%s" % (has_rscript, _pid(f))
+        assert a[1].elapsed_ms >= 0 and b[1].elapsed_ms >= 0
+        normalized = (b[0], replace(b[1], elapsed_ms=a[1].elapsed_ms), b[2])
+        assert a == normalized, "真 runner 双跑不一致（Rscript=%s）：%s" % (has_rscript, _pid(f))
     assert len(sample) >= 1
 
 

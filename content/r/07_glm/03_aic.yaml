@@ -6,16 +6,16 @@ judge_mode: run
 statement: |
   同上数据，输出 `AIC(fit)` 保留 2 位小数。
 
-  应约 5.65（具体值取决于数值优化）。
+  应约 13.10。
 starter_code: |
   df <- data.frame(
-    leave = c(0,1,0,1,0,1,0,1),
+    leave = c(0,1,0,1,0,1,1,0),
     years = c(10,1,8,2,7,1,9,2)
   )
   # AIC(fit)
 
 expected_output: |
-  4
+  13.10
 hints:
   - "fit <- glm(leave ~ years, data=df, family=binomial)"
   - "cat(round(AIC(fit), 2), \"\\n\")"

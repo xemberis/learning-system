@@ -2,6 +2,7 @@ title: "决策树分类"
 topic: "14_sklearn_intro"
 difficulty: 3
 tags: ["sklearn", "decision-tree"]
+output_spacing: numeric
 statement: |
   特征 X = [[25, 5000], [30, 8000], [22, 4500], [40, 12000], [28, 6000]]（年龄+工资）
   标签 y = [0, 1, 0, 1, 0]（0=留 1=离）

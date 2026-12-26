@@ -1,0 +1,33 @@
+title: "问题分流：自查、跑实验还是问人"
+topic: "17_prompt_deepening"
+difficulty: 2
+tags: ["agent_dev", "frontier", "python"]
+statement: |
+  开工对齐时，优秀的 Agent 绝不把所有问题都丢给人类，而是把候选问题分成三类：
+  - `agent_lookup`：答案已经在仓库代码、配置或日志中（`in_repo == 1`），Agent 自己查；
+  - `run_probe`：仓库里没有现成答案，但可以通过跑一个小实验或原型测出结果（`testable_by_probe == 1`），Agent 先跑实验拿实证；
+  - `ask_human`：既不在仓库里、也无法靠实验测出的纯产品或偏好决策，才问人类。
+
+  请补全 `classify_question(in_repo, testable_by_probe)`，按上述优先级返回对应分类字符串。
+  输入为一行两个整数 `0` 或 `1`，分别表示 `in_repo` 和 `testable_by_probe`。
+starter_code: |
+  def classify_question(in_repo, testable_by_probe):
+      # 请按优先级返回 agent_lookup / run_probe / ask_human
+      return "ask_human"
+
+  a, b = map(int, input().split())
+  print(classify_question(a, b))
+expected_output: |
+  agent_lookup
+tests:
+  - stdin: "1 0"
+    expected_output: "agent_lookup"
+  - stdin: "0 1"
+    expected_output: "run_probe"
+  - stdin: "0 0"
+    expected_output: "ask_human"
+  - stdin: "1 1"
+    expected_output: "agent_lookup"
+hints:
+  - "先判断 in_repo 是否为 1，再判断 testable_by_probe 是否为 1。"
+  - "两者都为 1 时优先直接查仓库（agent_lookup），成本最低。"

@@ -2,6 +2,7 @@ title: "各部门人数统计"
 topic: "20_hr_pandas"
 difficulty: 2
 tags: ["pandas", "groupby", "hr"]
+output_spacing: fields
 statement: |
   读取 HR 员工数据（已用变量 df 加载好），统计每个部门的人数，
   按人数从多到少排序，输出前 3 个部门名称和人数。

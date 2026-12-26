@@ -2,6 +2,7 @@ title: "保留函数名（functools.wraps）"
 topic: "17_decorators_props"
 difficulty: 2
 tags: ["decorator", "wraps"]
+output_spacing: fields
 statement: |
   用 `@functools.wraps(func)` 保护被装饰函数的 `__name__`。
   `square` 被 `simple_log` 装饰后，输出 `square.__name__` 应该是 `square`（不是 `wrapper`）。

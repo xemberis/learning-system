@@ -42,8 +42,14 @@ def test_空值与假值都渲染成空串():
 def test_解析失败逐字原样返回():
     """契约：转换不了就退回原文（宁显示 UTC 也别显示空白）。三种失败形态都钉。"""
     for raw in ("不是时间戳", "2026/09/20 09:30", "2026-13-45 99:99:99",
-                "2026-09-20 09:30:00+08:00", "  2026-09-20 09:30:00"):
+                "2026-09-20 09:30:00+25:00", "  2026-09-20 09:30:00"):
         assert format_local_ts(raw) == raw, f"解析失败应原样返回，实得 {format_local_ts(raw)!r}"
+
+
+@pytest.mark.parametrize("raw", ["2026-09-20 09:30:00+08:00", "2026-09-20T09:30:00.123+08:00",
+                                "2026-09-20T01:30:00Z", "2026-09-19T21:30:00.6-04:00"])
+def test_imported_timestamp_keeps_explicit_offset(raw):
+    assert format_local_ts(raw) == _expect(datetime(2026, 9, 20, 1, 30, tzinfo=timezone.utc))
 
 
 def test_小数秒形与整秒形同值():

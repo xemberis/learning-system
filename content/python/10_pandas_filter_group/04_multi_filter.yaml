@@ -2,6 +2,7 @@ title: "多条件筛选"
 topic: "10_pandas_filter_group"
 difficulty: 2
 tags: ["filter", "and-or"]
+output_spacing: fields
 statement: |
   请筛选 **A 班 且 score ≥ 90** 的学生。输出 name，每行一个。
 

@@ -2,6 +2,7 @@ title: "agg 多个统计"
 topic: "10_pandas_filter_group"
 difficulty: 3
 tags: ["groupby", "agg"]
+output_spacing: structured
 statement: |
   按 `class` 分组同时算 score 的 `min, max, mean`。
   按字母升序，每行格式 `班 min max 平均(1 位小数)`，空格分隔。
@@ -11,7 +12,7 @@ statement: |
   A 78.0 95.0 86.0
   B 88.0 92.0 90.0
   ```
-  注意：pandas 的 agg 输出 `min/max` 是 float（带 .0），不要去转 int。
+  遍历分组结果时，最小值和最大值可能显示为整数或带 .0 的数，两种写法都可以。
 starter_code: |
   import pandas as pd
 

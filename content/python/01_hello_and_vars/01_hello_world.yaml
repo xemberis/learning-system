@@ -2,12 +2,13 @@ title: "打印 Hello, World!"
 topic: "01_hello_and_vars"
 difficulty: 1
 tags: ["io", "starter"]
+output_spacing: after_comma
 statement: |
   请用 `print` 函数输出**恰好一行**：
   ```
   Hello, World!
   ```
-  注意大小写、逗号、空格和感叹号都要和上面完全一致。
+  请保留大小写、英文逗号和感叹号。英文逗号后通常留一个空格，本题不因逗号后或行首、行尾的空格扣分。
 starter_code: |
   # 在下面写你的代码
 

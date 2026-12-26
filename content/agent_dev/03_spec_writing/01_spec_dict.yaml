@@ -1,4 +1,5 @@
 title: "写 Spec 字典"
+output_spacing: fields
 topic: "03_spec_writing"
 difficulty: 2
 tags: ["spec", "structure"]

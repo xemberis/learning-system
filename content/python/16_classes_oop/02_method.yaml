@@ -2,6 +2,7 @@ title: "加 passed 方法"
 topic: "16_classes_oop"
 difficulty: 2
 tags: ["class", "method"]
+output_spacing: fields
 statement: |
   在 `Student` 类里加 `passed()` 方法（参数只有 self），返回 `score >= 60`。
   从输入读 `name score`，输出 `<name> True/False`。

@@ -2,6 +2,7 @@ title: "写一个简单装饰器"
 topic: "17_decorators_props"
 difficulty: 2
 tags: ["decorator"]
+output_spacing: numeric
 statement: |
   写装饰器 `double` 让被装饰的函数返回值**翻倍**。
   题目已替你 @double 装饰了 `square` 函数。从输入读 n，print(square(n))。

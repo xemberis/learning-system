@@ -1,0 +1,25 @@
+title: "A02 · 零分、缺失与排队"
+topic: "14_api_json"
+difficulty: 1
+tags: ["本机试学","A02","案例自评"]
+judge_mode: "self_check"
+hints: ["先看业务状态，再检查字段是否存在。"]
+statement: |
+  以下响应的 HTTP 状态均为 200。计算已经产生的有效成绩均值，说明其余记录如何处理。
+  
+  ```json
+  [{"status":"scored","score":0},
+   {"status":"queued","score":null},
+   {"status":"scored"},
+   {"status":"scored","score":4}]
+  ```
+starter_code: ""
+checkpoint:
+  options: ["1 分","2 分","4 分"]
+  correct: 1
+rubric:
+  - "保留了合法的 0 分"
+  - "区分排队和异常缺字段"
+  - "均值分母是 2，说明了原因"
+reference_answer: |
+  两条有效记录为 0、4，均值为 2。queued 待完成，scored 缺分数应标异常并核查。不能把失败填 0，也不能过滤真零分。

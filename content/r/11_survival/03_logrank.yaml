@@ -6,7 +6,7 @@ judge_mode: run
 statement: |
   比较 A 组和 B 组的生存曲线，用 `survdiff` 算 p 值（保留 2 位小数）。
 
-  样本数据下 p 应约 0.31（不显著差异）。
+  样本数据下 p 应约 0.94（不显著差异）。
 starter_code: |
   suppressMessages(library(survival))
   df <- data.frame(
@@ -15,12 +15,12 @@ starter_code: |
     group = factor(c("A","A","A","A","A","B","B","B","B","B"))
   )
   test <- survdiff(Surv(time, event) ~ group, data=df)
-  # p 值在 test$chisq 转换；或用 1-pchisq(test$chisq, df=length(test$n)-1)
+  # p 值在 test$chisq 转换；可用 pchisq(test$chisq, df=length(test$n)-1, lower.tail=FALSE)
   # 直接用 broom::glance 或 sprintf 提取
 
 expected_output: |
   0.94
 hints:
-  - "p <- 1 - pchisq(test$chisq, df=length(test$n) - 1)"
+  - "p <- pchisq(test$chisq, df=length(test$n) - 1, lower.tail=FALSE)"
   - "cat(round(p, 2), \"\\n\")"
   - "test$chisq 是检验统计量"

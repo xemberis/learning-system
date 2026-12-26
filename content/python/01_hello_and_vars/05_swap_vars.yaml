@@ -2,6 +2,7 @@ title: "交换两个变量的值"
 topic: "01_hello_and_vars"
 difficulty: 2
 tags: ["variables", "swap"]
+output_spacing: structured
 statement: |
   已知 `a = 1`，`b = 2`，
   请在一行内交换它们的值（Python 特性），然后按格式输出：`a=2, b=1`。

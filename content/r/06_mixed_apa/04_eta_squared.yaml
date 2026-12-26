@@ -6,7 +6,7 @@ judge_mode: run
 statement: |
   对 3 班数据做 `aov`，请用 `effectsize::eta_squared` 算 **eta²**，输出 class 这一项（保留 2 位小数）。
 
-  应约 0.92（极大效应）。
+  应约 0.77（极大效应）。
 starter_code: |
   suppressMessages(library(effectsize))
   df <- data.frame(

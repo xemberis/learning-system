@@ -3,7 +3,7 @@ topic: "12_people_analytics"
 difficulty: 2
 tags: ["sql", "count", "groupby", "real-data"]
 statement: |
-  统计**每个部门有多少名员工**（用 employees 表就够了），按部门名排序。
+  统计**每个部门有多少名员工**（用 employees 表就够了），按部门名升序。
 
   输出两列：部门、人数。
 setup_sql: |

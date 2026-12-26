@@ -2,6 +2,7 @@ title: "计算离职率"
 topic: "20_hr_pandas"
 difficulty: 2
 tags: ["pandas", "hr", "turnover"]
+output_spacing: structured
 statement: |
   读取 HR 员工数据（df 已加载），计算**整体离职率**：
   离职率 = 有 leave_date 的人数 / 总人数

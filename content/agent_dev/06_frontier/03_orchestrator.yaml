@@ -4,7 +4,7 @@ difficulty: 2
 tags: ["frontier", "multi-agent"]
 statement: |
   下面这种"一个主 agent 把任务拆给多个子 agent，最后汇总结果"的模式叫什么？
-  请输出英文小写名（一个单词）。
+  请输出英文小写名，可用简名或包含 worker 的完整模式名。
 
   期望：`orchestrator`。
 starter_code: |

@@ -2,6 +2,7 @@ title: "自定义迭代器类（Countdown）"
 topic: "18_generators_iter"
 difficulty: 3
 tags: ["iter", "next"]
+output_spacing: structured
 statement: |
   请定义类 `Countdown(n)`：
   - `__iter__` 返回 self

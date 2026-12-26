@@ -2,6 +2,7 @@ title: "找出现次数最多的数"
 topic: "05_lists"
 difficulty: 3
 tags: ["list", "count"]
+output_spacing: numeric
 statement: |
   从标准输入读一行空格分隔的整数，输出**出现次数最多**的那个数（众数）。
   如果有多个出现次数相同，输出**最小**的那个。

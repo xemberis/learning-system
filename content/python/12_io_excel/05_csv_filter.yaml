@@ -2,6 +2,7 @@ title: "读 csv 筛选并写新文件"
 topic: "12_io_excel"
 difficulty: 3
 tags: ["csv", "filter", "io"]
+output_spacing: numeric
 statement: |
   - 把 5 行（name + score）写到 `all.csv`
   - 读出来后筛选 `score >= 80` 的行

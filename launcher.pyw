@@ -104,7 +104,35 @@ def terminate_backend(proc) -> None:
         logger.exception("Failed to terminate streamlit cleanly")
 
 
-# ---------- Streamlit 子进程 ----------
+# ---------- FastAPI / Streamlit 后端子进程 ----------
+def start_api_backend(port: int) -> subprocess.Popen:
+    """Track B 默认后端：FastAPI + uvicorn 托管 React/Monaco 静态产物。"""
+    cmd = [
+        sys.executable, "-m", "uvicorn", "api.app:app",
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        "--log-level", "warning",
+    ]
+    logger.info("Starting FastAPI backend: %s", " ".join(cmd))
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    log_handle = open(str(LOG_FILE.parent / "api.log"), "ab")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(HERE),
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
+        creationflags=creationflags,
+    )
+    log_handle.close()
+    return proc
+
+
+def _use_api_backend() -> bool:
+    if os.environ.get("LS_UI_MODE") == "streamlit":
+        return False
+    return (HERE / "frontend" / "dist" / "index.html").is_file()
+
+
 def start_streamlit_backend(port: int) -> subprocess.Popen:
     cmd = [
         sys.executable, "-m", "streamlit", "run", str(HERE / "app.py"),
@@ -155,7 +183,7 @@ def splash_html() -> str:
     margin: 0; padding: 0; height: 100%;
     font-family: -apple-system, "Segoe UI", "PingFang SC",
                  "Microsoft YaHei", sans-serif;
-    background: linear-gradient(135deg, #6366F1 0%, #8B5CF6 100%);
+    background: linear-gradient(135deg, #174B3D 0%, #216651 100%);
     color: white; overflow: hidden;
     user-select: none;
   }
@@ -189,7 +217,7 @@ def splash_html() -> str:
   <div class="spinner"></div>
   <p id="status">正在启动后端…</p>
 </div>
-<div class="hint">© 2026 · Python · SQL · C++ · R · Agent 开发</div>
+<div class="hint">© 2026 · Python · SQL · R · Agent 开发</div>
 </body>
 </html>
 """
@@ -280,17 +308,18 @@ def main() -> int:
         show_error_box("启动失败", f"找不到空闲端口：{e}\n\n详细日志：{LOG_FILE}")
         return 1
 
+    use_api = _use_api_backend()
     try:
-        proc = start_streamlit_backend(port)
+        proc = start_api_backend(port) if use_api else start_streamlit_backend(port)
     except Exception as e:
-        logger.exception("Streamlit start failed")
+        logger.exception("Backend start failed")
         show_error_box("启动失败",
-                       f"无法启动 Streamlit：{e}\n\n请确保依赖完整安装：\n"
+                       f"无法启动后端服务：{e}\n\n请确保依赖完整安装：\n"
                        f"  pip install -r requirements.txt\n\n日志：{LOG_FILE}")
         return 1
 
     target_url = f"http://127.0.0.1:{port}"
-    logger.info("Streamlit backend launching at %s (pid=%s)", target_url, proc.pid)
+    logger.info("Backend (%s) launching at %s (pid=%s)", "fastapi" if use_api else "streamlit", target_url, proc.pid)
 
     window = webview.create_window(
         "编程学习平台",
@@ -298,7 +327,7 @@ def main() -> int:
         width=1400,
         height=900,
         min_size=(960, 640),
-        background_color="#6366F1",
+        background_color="#216651",
         easy_drag=False,
         confirm_close=False,
         # 独立持久 profile：既不串心理系统缓存，又能跨启动缓存 Streamlit
@@ -336,26 +365,30 @@ def main() -> int:
                 _safe_destroy()
                 return
             if is_health_ready(port):
-                # auto backup once the app is healthy (best effort, never blocks startup)
-                try:
-                    import subprocess as _sp
-                    _bk = _sp.run([sys.executable, str(HERE / 'scripts' / 'backup_data.py')],
-                                  cwd=str(HERE), capture_output=True, timeout=120)
-                    if _bk.returncode != 0:
-                        logger.warning('auto backup failed rc=%s: %s', _bk.returncode, (_bk.stderr or b'')[-500:])
-                    else:
-                        logger.info('auto backup ok: %s', (_bk.stdout or b'')[-200:])
-                except Exception:
-                    logger.exception('auto backup error (ignored)')
-
                 elapsed = time.perf_counter() - t0
-                logger.info("Streamlit ready in %.2fs; switching to %s", elapsed, target_url)
+                logger.info("Backend ready in %.2fs; switching to %s", elapsed, target_url)
                 _set_splash_status(window, "就绪,正在打开…")
-                time.sleep(0.15)
+                time.sleep(0.1)
                 try:
                     window.load_url(target_url)
                 except Exception:
                     logger.exception("load_url failed")
+
+                # 开窗后异步后台备份，不阻塞首屏加载
+                def _async_backup():
+                    time.sleep(5.0)
+                    try:
+                        import subprocess as _sp
+                        _bk = _sp.run([sys.executable, str(HERE / 'scripts' / 'backup_data.py')],
+                                      cwd=str(HERE), capture_output=True, timeout=120)
+                        if _bk.returncode != 0:
+                            logger.warning('auto backup failed rc=%s: %s', _bk.returncode, (_bk.stderr or b'')[-500:])
+                        else:
+                            logger.info('auto backup ok: %s', (_bk.stdout or b'')[-200:])
+                    except Exception:
+                        logger.exception('auto backup error (ignored)')
+
+                threading.Thread(target=_async_backup, daemon=True).start()
                 return
             elapsed = time.perf_counter() - t0
             if next_hint < len(progress_hints) and elapsed >= progress_hints[next_hint][0]:

@@ -4,7 +4,7 @@ difficulty: 2
 tags: ["select", "where"]
 statement: |
   请查询 `score >= 80` 的学生，**只**返回姓名列（`name`）。
-  期望按 id 顺序返回 3 行：Alice、Bob、Eve。
+  期望按 id 升序返回 3 行：Alice、Bob、Eve。
 starter_code: |
   -- 在下面写你的 SQL
 
@@ -18,4 +18,4 @@ expected_rows:
 hints:
   - "SELECT name FROM students 指定只要 name 列"
   - "WHERE score >= 80 筛掉不到 80 分的"
-  - "不要写成 SELECT *，那会多带 id 和 score 列"
+  - "即使只返回 name，也可以在 WHERE 条件后写 ORDER BY id"

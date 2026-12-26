@@ -6,18 +6,18 @@ judge_mode: run
 statement: |
   请用 `writeLines` 把一段简单的 Rmd 内容写到 `report.Rmd`，然后读出来用 `nchar` 输出**字符数**。
 
-  内容：`# Hello\n\n这是一个 R Markdown 文档。`（共 28 个字符，但具体看你的换行）。
-  期望：>= 20（题目用 `cat(nchar(content) > 20)`）。
+  将读出的行以一个换行符拼接，计入原文两处换行，不计文件末尾自动添加的换行。
+  内容为 `# Hello\n\n这是一个 R Markdown 文档。`，期望输出 `28`。
 starter_code: |
   content <- "# Hello\n\n这是一个 R Markdown 文档。"
   writeLines(content, "report.Rmd")
   text <- readLines("report.Rmd")
   full <- paste(text, collapse = "\n")
-  # cat boolalpha：nchar > 20
+  # 用 nchar(full) 统计字符数并输出
 
 expected_output: |
-  TRUE
+  28
 hints:
-  - "cat(nchar(full) > 20, \"\\n\")"
+  - "cat(nchar(full), \"\\n\")"
   - "writeLines 写文本，readLines 读"
   - "paste collapse 把行数组拼回字符串"

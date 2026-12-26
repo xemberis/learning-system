@@ -5,7 +5,7 @@ import subprocess
 import sys
 from typing import Dict, Optional
 
-from core.config import get_llm_script_path
+from core.config import ai_disabled, get_llm_script_path
 
 TIMEOUT_SEC = 45  # 单机单人；删了 deepseek fallback，最坏只等 45s
 
@@ -70,6 +70,8 @@ def generate_variant(lang: str, original: dict, model: str = "gpt") -> Optional[
     """出题=质量档：默认 gpt（2026-09-13 起 deepseek-v4-pro 已退役，gpt-5.6 是现役最强档，
     用来保证生成的题面/expected_output 正确）。单模型不做 fallback——出题本就较慢，
     避免最坏叠加超时。"""
+    if ai_disabled():
+        return None
     prompt = _build_user_prompt(lang, original)
     try:
         proc = subprocess.run(

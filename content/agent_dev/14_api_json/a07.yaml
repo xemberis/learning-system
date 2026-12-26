@@ -1,0 +1,18 @@
+title: "A07 · 同一答卷怎样保留两版评分"
+topic: "14_api_json"
+difficulty: 3
+tags: ["本机试学","A07","案例自评"]
+judge_mode: "self_check"
+hints: ["先问一条记录代表一次作答还是一次评分。"]
+statement: |
+  学生可多次作答。每份作答可被两个版本的评分规则各评一次，同一版本的重试不得新增成绩。选择最合适的评分表唯一约束，并写出作答表和评分表如何关联。
+starter_code: ""
+checkpoint:
+  options: ["仅 user_id 与 question_id","仅 attempt_id","attempt_id 与 rubric_version"]
+  correct: 2
+rubric:
+  - "一次主动作答有自己的标识"
+  - "写明评分表通过作答号关联"
+  - "说明复评可另存、重试不新增"
+reference_answer: |
+  作答表以 attempt_id 标识一次作答，另存用户、题目、答案。评分表以 attempt_id 引用作答，并对 (attempt_id, rubric_version) 加唯一约束。只限制作答号会吞掉第二个评分版本。

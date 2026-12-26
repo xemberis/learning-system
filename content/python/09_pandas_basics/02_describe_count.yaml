@@ -2,6 +2,7 @@ title: "describe 行数"
 topic: "09_pandas_basics"
 difficulty: 1
 tags: ["pandas", "shape"]
+output_spacing: numeric
 statement: |
   把上一题的 DataFrame 建好后，输出**行数**（即 5）。
 starter_code: |

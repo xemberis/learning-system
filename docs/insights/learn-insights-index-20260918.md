@@ -250,3 +250,4 @@
 | docs/insights/privacy-recheck-20261008.md | 2026-10-08 | progress.db 取证口径守约复检（l1007-20 遗留） | yes | — |
 | docs/insights/toolchain-install-list-20261008.md | 2026-10-08 | Rscript/MinGW 装机清单——条件触发「不可用」分支（l1007-09 遗留） | yes | — |
 | docs/insights/l1028-sm2-contract-registration.md | 2026-10-28 | SM-2 双口径契约登记——X-2 拍板「登记为契约」案，与 adopt-not-centralize 先例一致（l1028-10） | yes | — |
+| docs/insights/workbench-frontend-refresh-20261210.md | 2026-12-10 | 编程学习工作台：界面调整 | 未跟踪 | — |

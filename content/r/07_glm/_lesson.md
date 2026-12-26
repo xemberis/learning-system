@@ -21,7 +21,7 @@ fit <- glm(y ~ x, data = df, family = poisson)     # 泊松回归
 
 ```r
 df <- data.frame(
-  leave = c(0, 1, 0, 1, 0, 1, 0, 1),    # 是否离职（0/1）
+  leave = c(0, 1, 0, 1, 0, 1, 1, 0),    # 是否离职（0/1）
   years = c(10, 1, 8, 2, 7, 1, 9, 2)     # 工龄
 )
 fit <- glm(leave ~ years, data = df, family = binomial)
@@ -39,7 +39,7 @@ confint(fit)              # 置信区间
 predict(fit, type = "response")   # 预测概率（0-1）
 ```
 
-`exp(coef)` 给出 **OR**——比如 OR = 0.5 表示"x 每增加 1，离职几率变成原来的一半"。这是论文标准报告。
+`exp(coef)` 给出 **OR**。例如 OR = 0.5 表示 x 每增加 1，离职胜算变为原来的一半。胜算是离职概率除以不离职概率。
 
 ## family 速查
 

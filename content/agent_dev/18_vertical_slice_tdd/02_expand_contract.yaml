@@ -1,0 +1,29 @@
+title: "宽重构保绿：Expand–Contract 三阶段"
+topic: "18_vertical_slice_tdd"
+difficulty: 3
+tags: ["agent_dev", "refactor", "expand_contract", "self_check"]
+judge_mode: "self_check"
+hints:
+  - "全仓几十处调用一次改完会导致长时间红灯、难以定位是哪一处引入了回归。"
+  - "三步顺序固定：先并存兼容（Expand）→ 分批迁移调用方（Migrate）→ 确认零引用后删旧（Contract）。"
+statement: |
+  你需要把全仓 40 个文件里都在用的核心字段 `score_val` 重命名为 `normalized_score`。
+  如果硬用普通垂直切片一次改完，单次提交跨 40 个文件，任何一处漏改都会让整个测试集大面积飘红。
+
+  按 **Expand–Contract** 策略，应该如何安排这三阶段提交，使每一步 CI 都能保持全绿？请选出正确顺序并写出每阶段的门禁检查点。
+starter_code: ""
+checkpoint:
+  options:
+    - "先删掉 score_val → 全仓全局查找替换 → 最后再跑测试修报错"
+    - "Expand 同时读写新旧字段 → 按目录分批迁移调用方并逐批保绿 → 确认全仓零旧字段引用后 Contract 删旧"
+    - "新建一套平行系统写完再整体切流"
+  correct: 1
+rubric:
+  - "说明 Expand 阶段做法（新旧字段并存兼容，现有测试不改即绿）"
+  - "说明 Migrate 阶段按可控爆炸半径分批迁移，每批独立过测试"
+  - "说明 Contract 阶段删旧前必须有确定性检查（grep/类型检查确认零残留调用）"
+reference_answer: |
+  选第 2 项：
+  1. **Expand**：写入端同时兼容或产出 `normalized_score` 与 `score_val`，读取端优先新字段回退旧字段，补兼容单测，CI 全绿；
+  2. **Migrate**：按模块（如 `core/` → `api/` → `ui/` → `tests/`）分批切换调用方，每批单独跑通测试；
+  3. **Contract**：用全局检索/静态检查确认零残留引用后，删除 `score_val` 兼容代码并跑全量回归。

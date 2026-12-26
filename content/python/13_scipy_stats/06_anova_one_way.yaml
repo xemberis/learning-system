@@ -2,6 +2,7 @@ title: "单因素方差分析"
 topic: "13_scipy_stats"
 difficulty: 3
 tags: ["scipy", "anova", "f_oneway"]
+output_spacing: structured
 statement: |
   三组学生的考试分数：
   - A 组: [85, 88, 90, 92, 87]
@@ -21,7 +22,7 @@ starter_code: |
   # 用 f_oneway 检验三组均值是否有显著差异
 
 expected_output: |
-  F=18.1373 p=0.0002
+  F=39.5397 p=0.0000
 hints:
   - "f, p = stats.f_oneway(a, b, c)"
   - "print(f'F={f:.4f} p={p:.4f}')"

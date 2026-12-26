@@ -3,7 +3,7 @@ topic: "01_git_basics"
 difficulty: 2
 tags: ["git", "diff"]
 statement: |
-  Agent 刚帮你改完代码，commit 前你想**看一眼**自己（agent）改了哪些。
+  Agent 刚帮你改完代码，你想查看所有已跟踪文件中尚未暂存的差异。
   请输出对应命令。
 
   期望：`git diff`。

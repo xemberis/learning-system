@@ -1,7 +1,9 @@
 """Smoke test: boot streamlit headless, poll health, then kill."""
 import argparse
+import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -12,13 +14,19 @@ ROOT = Path(__file__).resolve().parent.parent
 def main() -> int:
     parser = argparse.ArgumentParser(description="boot streamlit headless, poll health, then kill")
     parser.parse_args()
-    ROOT = Path(__file__).resolve().parent.parent
+    with tempfile.TemporaryDirectory(prefix="ls_smoke_") as temp:
+        env = dict(os.environ, LS_TEST_MODE="1", LS_AI_OFFLINE="1",
+                   LS_PROGRESS_DB=str(Path(temp) / "progress.db"))
+        return _probe(env)
 
+
+def _probe(env: dict) -> int:
     proc = subprocess.Popen(
         [sys.executable, "-m", "streamlit", "run", str(ROOT / "app.py"),
-         "--server.port", "8599", "--server.headless", "true",
+         "--server.port", "8599", "--server.address", "127.0.0.1",
+         "--server.headless", "true",
          "--browser.gatherUsageStats", "false", "--server.fileWatcherType", "none"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, cwd=str(ROOT),
+        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, cwd=str(ROOT), env=env,
     )
     t0 = time.perf_counter()
     ready = False
@@ -43,7 +51,8 @@ def main() -> int:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-    return 0
+            proc.wait(timeout=5)
+    return 0 if ready else 1
 
 
 if __name__ == "__main__":

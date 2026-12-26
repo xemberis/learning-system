@@ -1,0 +1,36 @@
+title: "Poteto 金字塔：给重复错误选最高防线"
+topic: "19_harness_and_verify"
+difficulty: 2
+tags: ["agent_dev", "harness", "poteto_pyramid", "python"]
+statement: |
+  按 Poteto 倒置信任金字塔，同一类 Agent 重复错误应尽量下沉到最高可行的确定性防线，只有纯判断类才留在文档：
+  - `duplicate_state_owner`（同一状态被两个模块各自维护）、`cross_layer_import`（UI 层直接导入内部实现）→ `"architecture"`
+  - `banned_api`（误用已废弃 API）、`invalid_status_string`（拼错状态字符串）→ `"type_or_lint"`
+  - `edge_case_regression`（边界条件反复回归）→ `"behavior_test"`
+  - `tone_and_tradeoff`（产品文案语气与权衡判断）→ `"prose_only"`
+
+  请补全 `choose_defense(mistake_type)`，返回对应的最高防线层级字符串。
+starter_code: |
+  def choose_defense(mistake_type):
+      # 按 Poteto 倒置信任金字塔返回 architecture / type_or_lint / behavior_test / prose_only
+      return "prose_only"
+
+  print(choose_defense(input().strip()))
+expected_output: |
+  architecture
+tests:
+  - stdin: "duplicate_state_owner"
+    expected_output: "architecture"
+  - stdin: "cross_layer_import"
+    expected_output: "architecture"
+  - stdin: "banned_api"
+    expected_output: "type_or_lint"
+  - stdin: "invalid_status_string"
+    expected_output: "type_or_lint"
+  - stdin: "edge_case_regression"
+    expected_output: "behavior_test"
+  - stdin: "tone_and_tradeoff"
+    expected_output: "prose_only"
+hints:
+  - "把能靠目录/所有权隔离的归 architecture，能靠静态检查/枚举拦住的归 type_or_lint。"
+  - "只有无法被编译器、Lint 或自动化测试表达的主观权衡才归 prose_only。"

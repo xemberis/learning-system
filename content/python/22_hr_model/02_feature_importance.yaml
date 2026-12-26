@@ -10,7 +10,7 @@ statement: |
   输出格式（每行）：
   特征名 系数绝对值（保留 4 位小数）
 
-  这能告诉我们哪个因素对离职预测影响最大。
+  不同特征的单位不同，未标准化的系数大小不能直接代表重要性。
 starter_code: |
   import pandas as pd
   from sklearn.linear_model import LogisticRegression
@@ -27,8 +27,8 @@ starter_code: |
 
   # 输出特征系数绝对值排序
 rubric:
-  - "正确获取了 model.coef_[0]"
-  - "用了绝对值 abs()"
+  - "正确提取各特征对应的模型系数"
+  - "计算了绝对值，可用等价方法"
   - "按从大到小排序输出"
   - "每行格式清晰"
 reference_answer: |

@@ -47,6 +47,7 @@ def _seed(dao):
 
 def _wire(monkeypatch, dao, buttons=None):
     """渲染整块学习面板，只留「数据导出/导入」区是真件；其余重活全部打桩。"""
+    monkeypatch.setattr(dashboard_page, "_DEFER_DOWNLOAD", False)  # 旧版 Streamlit 的缓存回退
     fake = DashboardFakeStreamlit(buttons=buttons or {})
     monkeypatch.setattr(dashboard_page, "st", fake)
     monkeypatch.setattr(components, "st", fake)

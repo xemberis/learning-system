@@ -1,0 +1,33 @@
+title: "实战 /no-prose：审计臃肿的 AGENTS.md"
+topic: "19_harness_and_verify"
+difficulty: 3
+tags: ["agent_dev", "no_prose", "context_load", "self_check"]
+judge_mode: "self_check"
+hints:
+  - "先看哪些规则已经由代码/Lint 强制执行，或者可以轻松转成 Lint；转完必须删原文。"
+  - "绝对不要在没有代码门禁替代的情况下删除安全、隐私或防误操作红线。"
+statement: |
+  一份膨胀到 500 行的常驻 `AGENTS.md` 里混杂了下面 4 条规则：
+  1. “所有 Python 文件必须 4 空格缩进，且不得有未使用的 import。”（项目已配好 `ruff` 并在 CI 中运行）
+  2. “`core/` 目录下的模块不得 `import ui`。”（目前只写在文档里，Agent 还是经常违反）
+  3. “以下列出 20 个云产品的完整月度额度表与计费单价……”（仅在跨池调度时偶尔用到，已有专门的 `docs/quotas.md`）
+  4. “严禁将真实用户答卷、私钥或交易持仓发往外部公共 API。”（尚未有 100% 拦截语义内容的代码门禁）
+
+  按 `/no-prose` 原则逐条处置，下面哪套处理方案完全正确？并简述每条的处置理由。
+starter_code: ""
+checkpoint:
+  options:
+    - "4 条全部删掉，让模型自由发挥最省 Token"
+    - "1 直接删（ruff 已强制）；2 转为确定性 Lint/测试并验证变红后删原文；3 改为 1 行按需条件指针；4 保留为常驻硬红线"
+    - "4 条全部保留在 AGENTS.md 里，再把它们用加粗和感叹号重复三遍"
+  correct: 1
+rubric:
+  - "将条目 1 直接删除（ruff/CI 已强制），将条目 2 下沉为架构 Lint/测试并在验证变红后删原文"
+  - "将条目 3 收拢为 1 行按需条件指针指向 docs/quotas.md，降低每轮 Context Load"
+  - "明确保留条目 4（缺乏完备代码门禁前绝不删除安全与隐私红线）"
+reference_answer: |
+  选第 2 项：
+  - **条目 1 → 删除**：`ruff` 已在 CI 强制执行，继续留在 `AGENTS.md` 只会污染上下文；
+  - **条目 2 → 下沉为 Lint/测试再删文**：写一条导入检查（报错指明正确分层），验证历史违规会变红后彻底删除文字；
+  - **条目 3 → 条件指针**：常驻文件只留“涉及额度核验时读 `docs/quotas.md`”；
+  - **条目 4 → 保留**：安全与隐私红线在缺乏完备确定性拦截前必须常驻。

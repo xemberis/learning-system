@@ -2,6 +2,7 @@ title: "改 IndexError"
 topic: "02_debug_read"
 difficulty: 2
 tags: ["debug", "fix", "list"]
+output_spacing: numeric
 statement: |
   下面的代码越界（list 长度 3 但访问 [3]）：
   ```python

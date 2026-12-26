@@ -1,0 +1,29 @@
+title: "用删除测试识别浅模块胶水层"
+topic: "18_vertical_slice_tdd"
+difficulty: 3
+tags: ["agent_dev", "architecture", "deep_modules", "self_check"]
+judge_mode: "self_check"
+hints:
+  - "浅模块的典型信号：接口参数和内部实现几乎一样复杂，为了改一个字段要跳 4 个文件。"
+  - "删除测试问的是：拿掉中间层后，复杂度是被收拢隐藏了，还是只是搬家了？"
+statement: |
+  某仓库为了“解耦”，把一个 30 行的用户配置读取拆成了 4 个文件：
+  `ConfigPathProvider` → `ConfigFileReader` → `ConfigJsonDecoder` → `ConfigService`，每个类只有 1 个方法且仅有 1 处调用方，每次改配置字段都要同时改 4 个文件加 4 份 Mock 测试。
+
+  用 John Ousterhout 的**深模块（Deep Module）**与**删除测试**诊断，下面哪种改造最合理？请说明理由以及测试 Seam 应该放在哪里。
+starter_code: ""
+checkpoint:
+  options:
+    - "继续保留 4 个类，再加一个 ConfigFacade 统一转发，让层次更完整"
+    - "合并为单一深模块 load_config(path) 暴露极简接口，删除中间单调用方转发类，直接用真实临时文件在公开接口处测试"
+    - "把所有逻辑塞进全局字典，取消所有测试"
+  correct: 1
+rubric:
+  - "准确诊断这 4 个类属于浅模块/冗余中间人（接口复杂度≈实现复杂度，局部性差）"
+  - "运用删除测试说明合并后复杂度被收拢到单一模块内，修改局部化"
+  - "指明新的测试 Seam 应落在公开接口 load_config(path) 上，用真实临时文件取代脆弱的内部 Mock"
+reference_answer: |
+  选第 2 项。
+  - 4 个单调用方类属于典型浅模块（Middle Man / 局部性差），加 Facade 只会雪上加霜；
+  - 通过删除测试：删掉 3 层透传类后，所有路径解析、读取与反序列化收拢进单一深模块 `load_config(path)`；
+  - 测试 Seam 落在 `load_config(tmp_path / "cfg.json")` 上，零内部 Mock，内部实现重构时测试稳如磐石。

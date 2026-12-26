@@ -2,6 +2,7 @@ title: "依赖注入改造"
 topic: "05_modular_config"
 difficulty: 3
 tags: ["dependency-injection"]
+output_spacing: numeric
 statement: |
   函数 `total()` 硬编码用了全局列表 DATA。请改成接受 `data` 参数，调用时传入 `[1,2,3,4,5]`，输出 15。
 starter_code: |

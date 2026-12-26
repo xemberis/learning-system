@@ -4,9 +4,7 @@ difficulty: 3
 tags: ["spec", "decomposition"]
 statement: |
   把"做一个 todo app"拆成至少 4 个独立小步骤，每步是一个字符串放进 list。
-  输出 list 长度。
-
-  期望：`>= 4`（题目用 `cat int(len(steps) >= 4)` 输出 1 表示通过）。
+  保留下方检查。列表长度达到要求时，程序输出 `1`。
 starter_code: |
   steps = [
       # 至少 4 个步骤的字符串描述

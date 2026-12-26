@@ -112,7 +112,8 @@ class Clock:
 
     def to_local(self, ts_utc):
         """UTC 字符串 → 固定时区下的本地 ISO 日（期望值纯由常量推导）。"""
-        return (datetime.strptime(ts_utc, UTC_FMT)
+        fmt = UTC_FMT + ".%f" if "." in ts_utc else UTC_FMT
+        return (datetime.strptime(ts_utc, fmt)
                 .replace(tzinfo=timezone.utc).astimezone(self.zone).date().isoformat())
 
 
@@ -345,12 +346,12 @@ def _seed(dao, days, prefix="r"):
     (SIM, [1, 2, 3], 3, "模拟今日没打卡走昨日起算宽限"),
     (SIM, [2, 3, 4, 5], 0, "今日与昨日均无则归零"),
     (SIM, [], 0, "空表归零"),
-    (real_date(2026, 8, 8), list(range(401)), 400, "LIMIT 400 截断超长连续"),
+    (real_date(2026, 8, 8), list(range(401)), 401, "超过四百天仍继续累计"),
     (real_date(2026, 12, 31), [0, 1, 2], 3, "跨年尾段连续"),
     (real_date(2026, 2, 28), [0, 1], 2, "闰年前夜跨月"),
 ])
 def test_连续天数重置各形态(tmp_path, clock, sim, deltas, expect, label):
-    """`LIMIT 400` 是源码注释明记的刻意设计（高频用户先耗掉窗口）⇒ 把上界钉成断言，不改口径。"""
+    """核对连续打卡、断档、跨年与此前会被 400 天窗口截断的长记录。"""
     dao = _dao(tmp_path)
     _seed(dao, [sim - timedelta(d) for d in deltas])
     assert clock.streak_at(dao, sim) == expect, f"{label}：期望 {expect} 实得 {clock.streak_at(dao, sim)}"
@@ -439,6 +440,24 @@ def test_回填干跑前先证库隔离且不产生任何写入(tmp_path, clock,
         probe.close()
 
 
+def test_backfill_and_sqlite_agree_at_millisecond_boundary(clock):
+    from scripts.backfill_events import _utc_to_local_date
+
+    midnight = datetime(2026, 6, 16, tzinfo=clock.zone).astimezone(timezone.utc)
+    cases = [
+        ((midnight - timedelta(milliseconds=1)).strftime(UTC_FMT) + ".999", "2026-06-15"),
+        (midnight.strftime(UTC_FMT) + ".000", "2026-06-16"),
+        (midnight.strftime(UTC_FMT), "2026-06-16"),
+    ]
+    db = sqlite3.connect(":memory:")
+    try:
+        for stamp, expected in cases:
+            day = db.execute("SELECT date(?, 'localtime')", (stamp,)).fetchone()[0]
+            assert day == clock.to_local(stamp) == _utc_to_local_date(stamp) == expected
+    finally:
+        db.close()
+
+
 def test_回填经生产写入器加emit_event在模拟时间下构造并断言真实落库日(tmp_path, clock, monkeypatch):
     """不跑真 writer 的替代法：用生产写入器 `record_attempt()` + 生产 `emit_event()`
     在模拟时钟下构造数据，断言 `local_date` **确实**落到固定模拟日，
@@ -475,11 +494,11 @@ def test_热力图筛选在模拟过去日期下的真实归属(tmp_path, clock)
         _submit(dao, "python/abdf_case/h2", passed=False)
     stored = {r[0] for r in dao.conn.execute("SELECT DISTINCT local_date FROM learning_events")}
     assert stored == {sim.isoformat()}, f"emit_event 在模拟时钟下未写入该固定日：{stored}"
-    wide = {r["date"] for r in dao.events_by_date(days=4000)}
-    assert wide == {sim.isoformat()}, f"宽窗口未带回模拟日那行：{wide}"
-    narrow = {r["date"] for r in dao.events_by_date(days=90)}
-    assert narrow == set(), (
-        f"行确实存在于表中（{stored}）却被 90 天窗口带回 ⇒ 窗口边界已不锚在 UTC now，本例需复核")
+    with clock.at(real_date(2026, 12, 12)):
+        wide = {r["date"] for r in dao.events_by_date(days=4000)}
+        assert wide == {sim.isoformat()}, f"宽窗口未带回模拟日那行：{wide}"
+        narrow = {r["date"] for r in dao.events_by_date(days=90)}
+        assert narrow == set(), f"90 天窗口不应带回 {stored}"
     dao.close()
 
 
@@ -491,31 +510,27 @@ def test_热力图筛选窗口两侧各放一行读回实际归属(tmp_path, clo
     for d, tag in [(inside, "in"), (outside, "out")]:
         with clock.at(d):
             _submit(dao, f"python/abdf_case/w_{tag}")
-    got = {r["date"] for r in dao.events_by_date(days=4000)}
+    with clock.at(real_date(2026, 6, 2)):
+        got = {r["date"] for r in dao.events_by_date(days=4000)}
+        got90 = {r["date"] for r in dao.events_by_date(days=90)}
     assert inside.isoformat() in got, f"窗口内那行未带回：got={got}"
     assert outside.isoformat() in got, f"4000 天窗口本应含 2020 年那行：got={got}"
-    got90 = {r["date"] for r in dao.events_by_date(days=90)}
-    assert outside.isoformat() not in got90, f"窗口外那行被错误带回：got90={got90}"
+    assert got90 == {inside.isoformat()}, f"近 90 天范围错误：got90={got90}"
     assert dao.conn.execute("SELECT COUNT(*) FROM learning_events").fetchone()[0] >= 4
     dao.close()
 
 
 def test_热力图边界表达式与两侧换算的实际读数(tmp_path, clock):
-    """源码锚定 production 的 WHERE 用 `date('now', ?)`（不带 localtime），
-    并要求边界字符串等于"固定时区推导值 ± 至多一天"的**具体值**，不用 ≤1 含糊。"""
-    src = open(os.path.join(ROOT, "core", "progress.py"), encoding="utf-8").read()
-    body = src.split("def events_by_date")[1][:600]
-    assert re.search(r"WHERE local_date >= date\('now', \?\)", body), "边界表达式已变"
-    assert "localtime" not in body, "已改成本地口径 ⇒ 两源问题已修复，本例应删"
+    """在 UTC 与本地日不一致的时刻，界内含今天与第 90 日，界外和明天均排除。"""
     dao = _dao(tmp_path)
-    for anchor in ["2026-06-15 12:00:00", "2026-01-01 00:30:00", "2026-11-01 23:30:00"]:
-        d0 = datetime.strptime(anchor, UTC_FMT)
-        exp_utc = (d0.date() - timedelta(days=90)).isoformat()
-        exp_loc = (clock.to_local(anchor) and
-                   real_date.fromisoformat(clock.to_local(anchor)) - timedelta(days=90)).isoformat()
-        assert dao.conn.execute("SELECT date(?, '-90 days')", (anchor,)).fetchone()[0] == exp_utc
-        assert dao.conn.execute("SELECT date(?, 'localtime', '-90 days')",
-                               (anchor,)).fetchone()[0] == exp_loc, f"锚点 {anchor} 本地侧边界不符推导"
+    for anchor in ["2026-06-15 12:00:00", "2027-01-01 00:30:00", "2027-11-01 23:30:00"]:
+        today = real_date.fromisoformat(clock.to_local(anchor))
+        start = today - timedelta(days=89)
+        for d in [start - timedelta(days=1), start, today, today + timedelta(days=1)]:
+            with clock.at(d):
+                dao.emit_event("attempt_submitted")
+        with clock.at(today):
+            assert [r["date"] for r in dao.events_by_date(days=90)] == [start.isoformat(), today.isoformat()]
     dao.close()
 
 

@@ -2,6 +2,7 @@ title: "数字总数"
 topic: "19_regex"
 difficulty: 1
 tags: ["regex", "findall"]
+output_spacing: numeric
 statement: |
   从输入读一行，输出**数字字符**（0-9）的个数。
 

@@ -301,7 +301,7 @@ def test_回填必须显式指库且pytest态拒开默认库(tmp_path):
     # ② 无参构造在 pytest 态被拒（先把 env 覆盖摘干净，确认拒的是"默认库"而不是别的）
     saved = os.environ.pop("LS_PROGRESS_DB", None)
     try:
-        with pytest.raises(RuntimeError, match="测试态禁开默认生产库"):
+        with pytest.raises(RuntimeError, match="测试态禁开个人进度库"):
             ProgressDAO()
         # 显式指向 tmp 则放行——证明本文件的每一处 apply 都走的是这条路
         assert os.path.abspath(

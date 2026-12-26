@@ -2,6 +2,7 @@ title: "部门满意度均值"
 topic: "20_hr_pandas"
 difficulty: 2
 tags: ["pandas", "groupby", "hr"]
+output_spacing: structured
 statement: |
   读取 HR 员工数据（df 已加载），计算每个部门的**平均满意度**，
   输出满意度最高的部门名和分数（保留 2 位小数）。

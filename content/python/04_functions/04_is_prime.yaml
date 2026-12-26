@@ -2,6 +2,7 @@ title: "判断质数"
 topic: "04_functions"
 difficulty: 3
 tags: ["def", "loop", "bool"]
+output_spacing: fields
 statement: |
   请定义一个 `is_prime(n)` 函数：
   - 参数 `n` 是一个正整数

@@ -1,0 +1,40 @@
+title: "A05 · 独立写分数校验函数"
+output_spacing: fields
+topic: "14_api_json"
+difficulty: 2
+tags: ["本机试学","A05","代码实操"]
+judge_mode: "run"
+hints: ["布尔值与整数比较时容易混淆，先检查精确类型。"]
+statement: |
+  给定一行 JSON 数组。补全 valid，把每个元素判为合法或非法，按原顺序用空格分隔输出 Y 或 N。只接受 0～4 的整数，拒绝小数、字符串、布尔值和空值。
+  
+  输入 `[1, 8]` 应输出 `Y N`。
+starter_code: |
+  import json
+  
+  def valid(score):
+      # 在这里写校验规则
+      pass
+  
+  scores = json.loads(input())
+  print(" ".join("Y" if valid(x) else "N" for x in scores))
+expected_output: "Y N"
+tests:
+  - stdin: "[1,8]\n"
+    expected_output: "Y N"
+  - stdin: "[0,4,-1,5]\n"
+    expected_output: "Y Y N N"
+  - stdin: "[true,\"3\",null,2.5,3]\n"
+    expected_output: "N N N N Y"
+  - stdin: "[false,2,1,3]\n"
+    expected_output: "N Y Y Y"
+  - stdin: "[3.0,{},4,[],null]\n"
+    expected_output: "N N Y N N"
+reference_answer: |
+  import json
+  
+  def valid(score):
+      return type(score) is int and 0 <= score <= 4
+  
+  scores = json.loads(input())
+  print(" ".join("Y" if valid(x) else "N" for x in scores))

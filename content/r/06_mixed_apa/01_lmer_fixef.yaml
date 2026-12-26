@@ -6,11 +6,11 @@ judge_mode: run
 statement: |
   10 个员工分 2 部门。请用 `lmer` 拟合 `score ~ years + (1 | dept)`，输出 years 的固定效应系数（保留 2 位小数）。
 
-  应约 1.00（每多 1 年工龄，分数 +1）。
+  应约 5.00（每多 1 年工龄，分数增加 5 分）。
 starter_code: |
   suppressMessages(library(lme4))
   df <- data.frame(
-    score = c(60,65,70,75,80, 55,60,65,70,75),
+    score = c(61,64,70,74,81, 55,61,63,71,75),
     years = c(1,2,3,4,5, 1,2,3,4,5),
     dept = factor(rep(c("A","B"), each=5))
   )

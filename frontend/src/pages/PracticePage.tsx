@@ -1,0 +1,2041 @@
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
+import { diffLines } from 'diff';
+import {
+  ArrowLeft,
+  Play,
+  TerminalSquare,
+  RotateCcw,
+  Save,
+  Sparkles,
+  SkipForward,
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
+  ThumbsUp,
+  ThumbsDown,
+  Send,
+  Trash2,
+  Undo2,
+  ChevronRight,
+  ChevronLeft,
+  ListTree,
+  X,
+  Search,
+  FileText,
+  BookOpen,
+  Lightbulb,
+  Terminal,
+  MessageSquare,
+  History,
+  Sun,
+  Moon,
+  Copy,
+  Check,
+  Maximize2,
+  Minimize2,
+  Database,
+} from 'lucide-react';
+import { api, ApiError, problemUrl } from '../lib/api';
+import { invalidateLearningCaches, useCachedQuery } from '../lib/cache';
+import { useApp } from '../context/AppContext';
+import { CourseBadge } from '../components/BrandIcons';
+import { MarkdownView } from '../components/MarkdownView';
+import { PracticeSkeleton } from '../components/Skeleton';
+import { SqlTableView } from '../components/SqlTableView';
+import { SelfCheckWorkspace } from './SelfCheckWorkspace';
+import type { JudgeResponse, RunResponse } from '../types';
+
+const LazyCodeEditor = lazy(() => import('../components/CodeEditor'));
+
+interface TopicNavItem {
+  slug: string;
+  title: string;
+  problems: Array<{
+    id: string;
+    title: string;
+    judge_mode: string;
+    status: string;
+    has_draft?: boolean;
+  }>;
+}
+
+interface SqlTableSchema {
+  name: string;
+  columns: string[];
+}
+
+interface ProblemDetailData {
+  lang: string;
+  lang_meta: { name: string; icon: string; tagline: string };
+  topic: {
+    slug: string;
+    title: string;
+    lesson_md: string;
+    problems: Array<{ id: string; title: string; judge_mode: string; status: string }>;
+  };
+  problem: {
+    id: string;
+    title: string;
+    topic: string;
+    difficulty: number;
+    tags: string[];
+    statement: string;
+    starter_code: string;
+    setup_sql: string | null;
+    sql_tables?: SqlTableSchema[];
+    sample_stdin?: string | null;
+    multi_row_sql: boolean;
+    hints: string[];
+    judge_mode: 'run' | 'ai_open' | 'self_check';
+    rubric: string | null;
+    is_pilot: boolean;
+    has_reference_answer: boolean;
+    reference_answer: string | null;
+  };
+  status: string;
+  consecutive_failures: number;
+  diagnostic: { state: string; evidence: string[]; action_hint: string };
+  draft: { code: string; saved_at: string } | null;
+  attempt_count: number;
+  self_check: {
+    phase: 'practice' | 'preview' | 'transfer';
+    due_at: string | null;
+    statement: string;
+    options: string[];
+    rubric: string[];
+    rubric_version: string;
+    first_answer: {
+      choice: number;
+      reason: string;
+      ts: string;
+      confidence?: string;
+      evidence_quote?: string;
+    } | null;
+    first_result: { passed: boolean; feedback: string } | null;
+  } | null;
+}
+
+interface HistoryRow {
+  id: number;
+  ts: string;
+  passed: boolean;
+}
+
+const CONFIDENCE_PILLS = [
+  { key: 'unknown', label: '不评估' },
+  { key: 'low', label: '低' },
+  { key: 'medium', label: '中' },
+  { key: 'high', label: '高' },
+] as const;
+
+function autosaveKey(lang: string, pid: string) {
+  return `ls_autosave::${lang}::${pid}`;
+}
+
+export function PracticePage() {
+  const { lang = 'python', '*': rawPid = '' } = useParams();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const {
+    bootstrap,
+    effectiveOffline,
+    rememberPending,
+    refreshBootstrap,
+    zenMode,
+    setZenMode,
+    editorTheme,
+    setEditorTheme,
+    toast,
+  } = useApp();
+
+  const problemId = rawPid;
+  const returnTo = searchParams.get('return_to');
+  const milestoneId = searchParams.get('milestone');
+  const pathId = searchParams.get('path');
+  const reviewQueue = searchParams.get('queue') as 'due' | 'wrong' | 'mixed' | null;
+  const reviewScope = searchParams.get('scope');
+  const reviewLane = searchParams.get('lane');
+  const reviewTopic = searchParams.get('topic');
+  const reviewQuery = searchParams.get('q') || '';
+
+  const encodedPid = useMemo(() => problemId.split('/').map(encodeURIComponent).join('/'), [problemId]);
+  const topicsUrl = `/api/courses/${encodeURIComponent(lang)}/topics`;
+  const probUrl = `/api/problems/${encodeURIComponent(lang)}/${encodedPid}`;
+
+  const { data: courseRes } = useCachedQuery<{ topics: TopicNavItem[] }>(topicsUrl, { staleMs: 60000 });
+  const {
+    data: detail,
+    loading,
+    error: loadError,
+    refresh: refreshDetail,
+  } = useCachedQuery<ProblemDetailData>(probUrl, { staleMs: 10000 });
+
+  const topics = courseRes?.topics || [];
+  const [actionError, setActionError] = useState('');
+
+  // Slide-over Problem Drawer
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerQuery, setDrawerQuery] = useState('');
+
+  // Font size persisted in localStorage
+  const [fontSize, setFontSize] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem('ls_editor_font'));
+      return n >= 12 && n <= 18 ? n : 14;
+    } catch {
+      return 14;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('ls_editor_font', String(fontSize));
+    } catch {
+      /* ignore */
+    }
+  }, [fontSize]);
+
+  // Variant state
+  const [variant, setVariant] = useState<Record<string, unknown> | null>(null);
+  const [variantBusy, setVariantBusy] = useState(false);
+
+  // Editor & Tabs state
+  const [code, setCode] = useState('');
+  const [autoRecovered, setAutoRecovered] = useState(false);
+  const [leftTab, setLeftTab] = useState<'statement' | 'lesson' | 'hints'>('statement');
+  const [rightTab, setRightTab] = useState<'result' | 'chat' | 'history'>('result');
+  const [unlockedHints, setUnlockedHints] = useState(0);
+  const [lessonOpened, setLessonOpened] = useState(false);
+  const [confidence, setConfidence] = useState<string>('unknown');
+  const openedAtRef = useRef<number>(Date.now());
+  const lastBoundPidRef = useRef<string>('');
+
+  // Sandbox Run vs Official Judge state
+  const [running, setRunning] = useState(false);
+  const [runRes, setRunRes] = useState<RunResponse | null>(null);
+  const [customStdin, setCustomStdin] = useState('');
+  const [showStdinBox, setShowStdinBox] = useState(false);
+
+  const [judging, setJudging] = useState(false);
+  const [result, setResult] = useState<JudgeResponse | null>(null);
+  const [activeOutputMode, setActiveOutputMode] = useState<'run' | 'judge' | null>(null);
+  const [submittedCode, setSubmittedCode] = useState<string | null>(null);
+  const [activeErrorLine, setActiveErrorLine] = useState<number | null>(null);
+  const [fbVerified, setFbVerified] = useState<boolean | null>(null);
+  const [showRef, setShowRef] = useState(false);
+  const [showStderr, setShowStderr] = useState(false);
+  const [copiedOut, setCopiedOut] = useState(false);
+
+  // Draft & History state
+  const [draftInfo, setDraftInfo] = useState<{ code: string; saved_at: string } | null>(null);
+  const [undoBackup, setUndoBackup] = useState<string | null>(null);
+  const [historyRows, setHistoryRows] = useState<HistoryRow[]>([]);
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'pass' | 'fail'>('all');
+  const [selectedHistId, setSelectedHistId] = useState<number | null>(null);
+  const [histDetail, setHistDetail] = useState<{ code: string; feedback: string } | null>(null);
+  const [showDiff, setShowDiff] = useState(true);
+
+  // Chat state
+  const [chatHistory, setChatHistory] = useState<Array<{ role: 'user' | 'ai'; text: string }>>([]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatBusy, setChatBusy] = useState(false);
+
+  // Review skip popover
+  const [skipOpen, setSkipOpen] = useState(false);
+  const [nextReview, setNextReview] = useState<{
+    lang: string;
+    topic_slug: string;
+    problem_id: string;
+    title: string;
+    lane: string;
+  } | null>(null);
+
+  // Responsive check
+  const [isMobile, setIsMobile] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 900 : false));
+  useEffect(() => {
+    const onResize = () => setIsMobile(window.innerWidth < 900);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  // Keyboard shortcuts: Esc closes drawer/zen; Z toggles Zen mode outside editor
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (drawerOpen) {
+          setDrawerOpen(false);
+          return;
+        }
+        if (zenMode) {
+          setZenMode(false);
+          return;
+        }
+      }
+      const el = e.target as HTMLElement | null;
+      const typing =
+        el &&
+        (el.tagName === 'INPUT' ||
+          el.tagName === 'TEXTAREA' ||
+          el.isContentEditable ||
+          Boolean(el.closest?.('.cm-editor')));
+      if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        setZenMode(!zenMode);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [drawerOpen, zenMode, setZenMode]);
+
+  // Bind problem + recover local autosave draft if present
+  useEffect(() => {
+    if (!detail || detail.problem.id !== problemId) return;
+    if (lastBoundPidRef.current === detail.problem.id) return;
+    lastBoundPidRef.current = detail.problem.id;
+
+    const starter = detail.problem.starter_code || '';
+    let initialCode = starter;
+    let recovered = false;
+    try {
+      const saved = localStorage.getItem(autosaveKey(lang, problemId));
+      if (saved && saved.trim() && saved !== starter) {
+        initialCode = saved;
+        recovered = true;
+      }
+    } catch {
+      /* ignore */
+    }
+
+    setDraftInfo(detail.draft);
+    setCode(initialCode);
+    setAutoRecovered(recovered);
+    setCustomStdin(detail.problem.sample_stdin ?? '');
+    setShowStdinBox(false);
+    setVariant(null);
+    setRunRes(null);
+    setResult(null);
+    setActiveOutputMode(null);
+    setActiveErrorLine(null);
+    setSubmittedCode(null);
+    setFbVerified(null);
+    setShowRef(false);
+    setShowStderr(false);
+    setUnlockedHints(0);
+    setConfidence('unknown');
+    setUndoBackup(null);
+    setActionError('');
+    setChatHistory([]);
+    setNextReview(null);
+    setLeftTab(searchParams.get('open_lesson') === '1' ? 'lesson' : 'statement');
+    setLessonOpened(searchParams.get('open_lesson') === '1');
+    setRightTab('result');
+    openedAtRef.current = Date.now();
+  }, [detail, lang, problemId, searchParams]);
+
+  // Debounced 400ms localStorage autosave (never lose work on accidental refresh/tab switch!)
+  useEffect(() => {
+    if (!detail || variant || detail.problem.id !== problemId) return;
+    const timer = setTimeout(() => {
+      try {
+        const key = autosaveKey(lang, problemId);
+        if (code && code !== (detail.problem.starter_code || '')) {
+          localStorage.setItem(key, code);
+        } else {
+          localStorage.removeItem(key);
+        }
+      } catch {
+        /* ignore quota errors */
+      }
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [code, detail, variant, lang, problemId]);
+
+  const loadHistory = useCallback(async () => {
+    if (!detail || bootstrap?.public_deploy) return;
+    const passedParam = historyFilter === 'all' ? '' : `&passed=${historyFilter === 'pass' ? 'true' : 'false'}`;
+    try {
+      const res = await api.get<{ items: HistoryRow[] }>(
+        `/api/practice/history?lang=${encodeURIComponent(lang)}&problem_id=${encodeURIComponent(problemId)}${passedParam}`,
+      );
+      setHistoryRows(res.items || []);
+      if (res.items?.[0]) {
+        setSelectedHistId(res.items[0].id);
+      } else {
+        setSelectedHistId(null);
+        setHistDetail(null);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [detail, bootstrap?.public_deploy, historyFilter, lang, problemId]);
+
+  useEffect(() => {
+    if (rightTab === 'history') {
+      loadHistory();
+    }
+  }, [rightTab, loadHistory]);
+
+  useEffect(() => {
+    if (!selectedHistId || bootstrap?.public_deploy) return;
+    api
+      .get<{ code: string; feedback: string }>(
+        `/api/practice/history/${selectedHistId}?lang=${encodeURIComponent(lang)}&problem_id=${encodeURIComponent(problemId)}`,
+      )
+      .then(setHistDetail)
+      .catch(() => setHistDetail(null));
+  }, [selectedHistId, lang, problemId, bootstrap?.public_deploy]);
+
+  const isPilot = Boolean(detail?.problem.is_pilot);
+  const pauseAi = isPilot || effectiveOffline;
+  const activeProblem = variant
+    ? {
+        id: String(variant.id || `AI_VARIANT::${problemId}`),
+        title: String(variant.title || ''),
+        statement: String(variant.statement || ''),
+        starter_code: String(variant.starter_code || ''),
+        hints: (variant.hints as string[]) || [],
+        judge_mode: detail?.problem.judge_mode || 'run',
+        setup_sql: detail?.problem.setup_sql || null,
+        sql_tables: detail?.problem.sql_tables || [],
+        multi_row_sql: detail?.problem.multi_row_sql || false,
+      }
+    : detail?.problem;
+
+  const isOpen = activeProblem?.judge_mode === 'ai_open';
+
+  // Sandbox Test Run (Zero DB writes, zero attempt/mistake pollution!)
+  const handleRun = useCallback(async () => {
+    if (!detail || !activeProblem || isOpen || running || bootstrap?.public_deploy) return;
+    setRunning(true);
+    setRightTab('result');
+    setActiveOutputMode('run');
+    setActionError('');
+    setActiveErrorLine(null);
+    try {
+      const res = await api.post<RunResponse>('/api/practice/run', {
+        lang,
+        problem_id: problemId,
+        code,
+        stdin: showStdinBox ? customStdin : null,
+        is_variant: Boolean(variant),
+        variant_problem: variant,
+      });
+      setRunRes(res);
+      if (!res.ok && res.error_line) {
+        setActiveErrorLine(res.error_line);
+      }
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : '试运行失败');
+    } finally {
+      setRunning(false);
+    }
+  }, [detail, activeProblem, isOpen, running, bootstrap?.public_deploy, lang, problemId, code, showStdinBox, customStdin, variant]);
+
+  // Official Submit & Judge
+  const handleJudge = useCallback(async () => {
+    if (!detail || !activeProblem || judging) return;
+    if (pauseAi && isOpen) return;
+    setJudging(true);
+    setRightTab('result');
+    setActiveOutputMode('judge');
+    setFbVerified(null);
+    setActionError('');
+    setActiveErrorLine(null);
+    try {
+      const durationSec = Math.max(0, Math.round((Date.now() - openedAtRef.current) / 1000));
+      const res = await api.post<JudgeResponse>('/api/practice/judge', {
+        lang,
+        problem_id: problemId,
+        code,
+        pause_ai: pauseAi,
+        is_variant: Boolean(variant),
+        variant_problem: variant,
+        confidence,
+        duration_sec: durationSec,
+        hints_viewed: unlockedHints,
+        lesson_opened: lessonOpened,
+        is_review_queue: Boolean(reviewQueue),
+      });
+      setResult(res);
+      if (!res.passed && res.error_line) {
+        setActiveErrorLine(res.error_line);
+      }
+      if (!res.retryable) {
+        setSubmittedCode(code);
+      }
+      if (res.passed && !variant) {
+        try {
+          localStorage.removeItem(autosaveKey(lang, problemId));
+        } catch {
+          /* ignore */
+        }
+        setAutoRecovered(false);
+        toast('通过！进度已保存', 'success');
+      }
+      if (res.pending_save) {
+        rememberPending({ ...res.pending_save, title: activeProblem.title });
+      }
+      invalidateLearningCaches();
+      refreshBootstrap();
+      if (res.passed && reviewQueue && !variant) {
+        const qs = new URLSearchParams({
+          queue: reviewQueue,
+          current_lang: lang,
+          current_pid: problemId,
+          pause_ai: String(pauseAi),
+        });
+        if (reviewScope) qs.set('scope', reviewScope);
+        if (reviewLane) qs.set('lane', reviewLane);
+        if (reviewTopic) qs.set('topic_slug', reviewTopic);
+        if (reviewQuery) qs.set('query', reviewQuery);
+        api
+          .get<{ next: typeof nextReview }>(`/api/mistakes/next?${qs.toString()}`)
+          .then((r) => setNextReview(r.next))
+          .catch(() => {});
+      }
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : '判题请求失败');
+    } finally {
+      setJudging(false);
+    }
+  }, [
+    detail,
+    activeProblem,
+    judging,
+    pauseAi,
+    isOpen,
+    lang,
+    problemId,
+    code,
+    variant,
+    confidence,
+    unlockedHints,
+    lessonOpened,
+    reviewQueue,
+    reviewScope,
+    reviewLane,
+    reviewTopic,
+    reviewQuery,
+    rememberPending,
+    refreshBootstrap,
+    toast,
+  ]);
+
+  const handleSaveDraft = useCallback(async () => {
+    if (!detail || variant || bootstrap?.public_deploy || !code.trim()) return;
+    try {
+      const res = await api.post<{ saved_at: string }>('/api/practice/draft', {
+        lang,
+        problem_id: problemId,
+        code,
+        expected_code: draftInfo ? draftInfo.code : null,
+      });
+      setDraftInfo({ code, saved_at: res.saved_at });
+      invalidateLearningCaches();
+      toast('持久草稿已保存到本机', 'success');
+    } catch (e) {
+      toast(e instanceof ApiError ? e.detail : '保存草稿失败', 'error');
+    }
+  }, [detail, variant, bootstrap?.public_deploy, code, lang, problemId, draftInfo, toast]);
+
+  const handleDeleteDraft = async () => {
+    if (!draftInfo) return;
+    try {
+      await api.del('/api/practice/draft', {
+        lang,
+        problem_id: problemId,
+        expected_code: draftInfo.code,
+      });
+      setDraftInfo(null);
+      invalidateLearningCaches();
+      toast('已删除本机草稿（编辑区内容保留）', 'info');
+    } catch (e) {
+      toast(e instanceof ApiError ? e.detail : '删除草稿失败', 'error');
+    }
+  };
+
+  const handleResetCode = () => {
+    setCode(activeProblem?.starter_code || '');
+    setResult(null);
+    setRunRes(null);
+    setActiveOutputMode(null);
+    setActiveErrorLine(null);
+    setAutoRecovered(false);
+    try {
+      localStorage.removeItem(autosaveKey(lang, problemId));
+    } catch {
+      /* ignore */
+    }
+    toast('已重置为初始模板', 'info');
+  };
+
+  const handleVerifyFeedback = async (verified: boolean) => {
+    if (!result) return;
+    setFbVerified(verified);
+    try {
+      await api.post('/api/practice/telemetry/feedback-verify', {
+        lang,
+        problem_id: problemId,
+        attempt_id: result.attempt_id,
+        source: result.feedback_source,
+        verified,
+      });
+    } catch {
+      /* best effort */
+    }
+  };
+
+  const handleSkip = async (reasonKey: string) => {
+    setSkipOpen(false);
+    try {
+      const res = await api.post<{ next: typeof nextReview }>('/api/practice/telemetry/skip', {
+        lang,
+        problem_id: problemId,
+        queue: reviewQueue || 'wrong',
+        reason: reasonKey,
+        scope: reviewScope,
+        lane: reviewLane,
+        topic_slug: reviewTopic,
+        query: reviewQuery,
+        pause_ai: pauseAi,
+      });
+      if (res.next) {
+        navigate(
+          problemUrl(res.next.lang, res.next.problem_id, {
+            queue: reviewQueue || 'wrong',
+            scope: reviewScope,
+            lane: res.next.lane,
+            topic: reviewTopic,
+            q: reviewQuery || undefined,
+          }),
+        );
+      } else {
+        navigate('/mistakes');
+      }
+    } catch {
+      navigate('/mistakes');
+    }
+  };
+
+  const handleChatSend = async () => {
+    if (!detail || !chatInput.trim() || chatBusy || pauseAi) return;
+    const q = chatInput.trim();
+    setChatInput('');
+    setChatBusy(true);
+    try {
+      const mode = result ? 'post_submit' : leftTab === 'lesson' ? 'lesson' : 'pre_submit';
+      const res = await api.post<{ reply: string }>('/api/practice/chat', {
+        mode,
+        lang,
+        topic_slug: detail.topic.slug,
+        problem_id: problemId,
+        code,
+        passed: Boolean(result?.passed),
+        initial_review: result?.ai_feedback || '',
+        stdout: result?.stdout || runRes?.stdout || '',
+        stderr: result?.stderr || runRes?.stderr || '',
+        history: chatHistory,
+        question: q,
+      });
+      setChatHistory((prev) => [...prev, { role: 'user', text: q }, { role: 'ai', text: res.reply }]);
+    } catch (e) {
+      setChatHistory((prev) => [
+        ...prev,
+        { role: 'user', text: q },
+        { role: 'ai', text: e instanceof Error ? e.message : 'AI 暂时不可用，请稍后再问。' },
+      ]);
+    } finally {
+      setChatBusy(false);
+    }
+  };
+
+  const handleGenerateVariant = async () => {
+    if (pauseAi || variantBusy) return;
+    setVariantBusy(true);
+    try {
+      const res = await api.post<{ variant: Record<string, unknown> }>('/api/practice/variant', {
+        lang,
+        problem_id: problemId,
+      });
+      setVariant(res.variant);
+      setCode(String(res.variant.starter_code || ''));
+      setResult(null);
+      setRunRes(null);
+      setSubmittedCode(null);
+      setLeftTab('statement');
+    } catch (e) {
+      toast(e instanceof Error ? e.message : 'AI 出题失败', 'error');
+    } finally {
+      setVariantBusy(false);
+    }
+  };
+
+  const handleBack = () => {
+    if (returnTo === 'path_detail' && pathId) {
+      navigate(`/paths/${pathId}${milestoneId ? `?focus=${milestoneId}` : ''}`);
+    } else if (returnTo === 'catalog') {
+      navigate('/catalog');
+    } else if (returnTo === 'diagnostic') {
+      navigate('/diagnostic');
+    } else if (reviewQueue) {
+      navigate('/mistakes');
+    } else {
+      navigate('/');
+    }
+  };
+
+  const copyOutput = (text: string) => {
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedOut(true);
+      toast('已复制输出内容', 'info');
+      setTimeout(() => setCopiedOut(false), 1500);
+    });
+  };
+
+  const filteredTopics = useMemo(() => {
+    const q = drawerQuery.trim().toLowerCase();
+    if (!q) return topics;
+    return topics
+      .map((t) => ({
+        ...t,
+        problems: t.problems.filter(
+          (p) => p.title.toLowerCase().includes(q) || t.title.toLowerCase().includes(q) || p.id.toLowerCase().includes(q),
+        ),
+      }))
+      .filter((t) => t.problems.length > 0);
+  }, [topics, drawerQuery]);
+
+  const currentTopicIdx = detail ? topics.findIndex((t) => t.slug === detail.topic.slug) : -1;
+  const currentProbIdx = detail ? detail.topic.problems.findIndex((p) => p.id === detail.problem.id) : -1;
+  const nextTopicProblem = detail
+    ? detail.topic.problems.find((p, idx) => idx > currentProbIdx && p.status !== 'solved') ||
+      detail.topic.problems.find((p, idx) => idx < currentProbIdx && p.status !== 'solved')
+    : undefined;
+
+  const goNextProblem = useCallback(() => {
+    if (nextReview) {
+      navigate(
+        problemUrl(nextReview.lang, nextReview.problem_id, {
+          queue: reviewQueue || undefined,
+          scope: reviewScope,
+          lane: nextReview.lane,
+          topic: reviewTopic,
+          q: reviewQuery || undefined,
+        }),
+      );
+    } else if (nextTopicProblem) {
+      navigate(problemUrl(lang, nextTopicProblem.id));
+    }
+  }, [nextReview, nextTopicProblem, navigate, lang, reviewQueue, reviewScope, reviewTopic, reviewQuery]);
+
+  // Alt+Right shortcut to advance to next problem after passing
+  useEffect(() => {
+    if (!result?.passed || variant || (!nextReview && !nextTopicProblem)) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        goNextProblem();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [result?.passed, variant, nextReview, nextTopicProblem, goNextProblem]);
+
+  if (loading && !detail) return <PracticeSkeleton />;
+  if ((loadError || actionError) && !detail) {
+    return (
+      <div className="rounded-2xl border border-[#F2C7CC] bg-[#FFF5F5] p-5 text-sm text-[#9D2E3C]">
+        {loadError || actionError}
+      </div>
+    );
+  }
+  if (!detail || !activeProblem) return null;
+
+  const consecFails = result ? result.consecutive_failures : detail.consecutive_failures;
+  const alreadyJudged = Boolean(result && !result.retryable && !result.history_only && code === submittedCode);
+  const sqlTables = activeProblem.sql_tables || [];
+
+  const leftPaneContent = (
+    <div className="studio-card flex h-full flex-col overflow-hidden rounded-2xl">
+      <div className="flex shrink-0 items-center justify-between border-b border-[#122B24]/8 px-2.5 pt-1.5" role="tablist">
+        <div className="flex gap-1">
+          {[
+            { id: 'statement', label: '题面', icon: FileText },
+            { id: 'lesson', label: '知识点讲解', icon: BookOpen },
+            {
+              id: 'hints',
+              label: `提示与数据${activeProblem.hints.length ? ` (${unlockedHints}/${activeProblem.hints.length})` : ''}`,
+              icon: Lightbulb,
+            },
+          ].map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={leftTab === t.id}
+                onClick={() => {
+                  setLeftTab(t.id as typeof leftTab);
+                  if (t.id === 'lesson') setLessonOpened(true);
+                }}
+                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
+                  leftTab === t.id
+                    ? 'border-[#1F6852] text-[#154A3A]'
+                    : 'border-transparent text-[#657975] hover:text-[#152522]'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+        {variant && (
+          <button
+            type="button"
+            onClick={() => {
+              setVariant(null);
+              setCode(detail.problem.starter_code || '');
+              setResult(null);
+              setRunRes(null);
+            }}
+            className="mr-1 rounded-lg bg-[#FFF8E8] px-2.5 py-1 text-[11px] font-semibold text-[#7A4D0B] hover:bg-[#FCEEC9]"
+          >
+            回到原题
+          </button>
+        )}
+      </div>
+
+      <div className="custom-scroll flex-1 overflow-y-auto p-5">
+        {leftTab === 'statement' && (
+          <div className="space-y-4">
+            {variant && (
+              <div className="rounded-xl border border-[#F0D7A2] bg-[#FFF8E8] px-3.5 py-2 text-xs text-[#7A4D0B]">
+                <strong>AI 变式题</strong> · 基于原题改编，用于检验迁移，不计入原题进度。
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h1 className="text-lg font-bold tracking-tight text-[#152522]">{activeProblem.title}</h1>
+              <span className="rounded-full bg-[#F2F5F3] px-2.5 py-0.5 text-[11px] font-semibold text-[#435753] tabular-nums">
+                难度 {detail.problem.difficulty}/5
+              </span>
+            </div>
+
+            {consecFails >= 2 && (
+              <div className="rounded-xl border border-[#F0D7A2] bg-[#FFFDF6] p-3.5 text-xs">
+                <div className="font-bold text-[#7A4D0B]">
+                  停下来做 10 秒定位（本题连续未通过 {consecFails} 次）
+                </div>
+                <p className="mt-1 text-[#657975]">
+                  先分辨卡点类型，再自主决定下一步（不限制继续尝试）：
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLeftTab('lesson');
+                      setLessonOpened(true);
+                    }}
+                    className="rounded-lg border border-[#122B24]/15 bg-white px-2.5 py-1 font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                  >
+                    概念还不稳 → 看讲义
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLeftTab('hints');
+                      if (unlockedHints === 0 && activeProblem.hints.length > 0) setUnlockedHints(1);
+                    }}
+                    className="rounded-lg border border-[#122B24]/15 bg-white px-2.5 py-1 font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                  >
+                    边界/格式不明确 → 看分步提示
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <MarkdownView content={activeProblem.statement} />
+
+            {/* DataLemur/LeetCode-style SQL Schema Quick-Reference Pills */}
+            {sqlTables.length > 0 && (
+              <div className="rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-[#154A3A]">
+                    <Database className="h-3.5 w-3.5 text-[#1F6852]" />
+                    数据表与字段速查
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLeftTab('hints')}
+                    className="text-[11px] font-semibold text-[#1F6852] hover:underline"
+                  >
+                    查看完整建表数据 →
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {sqlTables.map((tb) => (
+                    <div key={tb.name} className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <span className="rounded-md bg-[#1F6852] px-2 py-0.5 font-mono text-[11px] font-bold text-white">
+                        {tb.name}
+                      </span>
+                      {tb.columns.map((c) => (
+                        <span
+                          key={c}
+                          className="rounded-md border border-[#122B24]/10 bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#435753]"
+                        >
+                          {c}
+                        </span>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeProblem.multi_row_sql && (
+              <div className="rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] px-3.5 py-2 text-xs text-[#657975]">
+                本题返回多行，请在最外层查询使用 <code>ORDER BY</code> 指定题目要求的顺序。
+              </div>
+            )}
+          </div>
+        )}
+
+        {leftTab === 'lesson' && (
+          <div className="space-y-4">
+            <MarkdownView content={detail.topic.lesson_md || '（本节暂无讲解）'} />
+            {!pauseAi && (
+              <div className="border-t border-[#122B24]/8 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setRightTab('chat')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#1F6852]/30 bg-[#EAF4EE]/60 px-3.5 py-2 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  对这节讲义有疑问？在右侧「AI 答疑」提问 →
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {leftTab === 'hints' && (
+          <div className="space-y-5">
+            {activeProblem.setup_sql && (
+              <div>
+                <div className="mb-2 text-xs font-bold text-[#154A3A]">SQL 建表与示例数据</div>
+                <pre className="custom-scroll max-h-64 overflow-auto rounded-xl bg-[#101917] p-3 text-xs text-[#E4EFEA]">
+                  <code>{activeProblem.setup_sql}</code>
+                </pre>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold text-[#154A3A]">渐进式提示（逐条解锁，避免一次剧透）</div>
+              {activeProblem.hints.length === 0 ? (
+                <p className="text-xs text-[#657975]">本题暂无提示。</p>
+              ) : (
+                <>
+                  {activeProblem.hints.slice(0, unlockedHints).map((h, i) => (
+                    <div key={i} className="rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] p-3 text-sm">
+                      <strong className="text-[#154A3A]">提示 {i + 1}：</strong>
+                      {h}
+                    </div>
+                  ))}
+                  {unlockedHints < activeProblem.hints.length && (
+                    <button
+                      type="button"
+                      onClick={() => setUnlockedHints((n) => n + 1)}
+                      className="rounded-xl border border-[#1F6852]/40 bg-white px-3.5 py-2 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                    >
+                      解锁第 {unlockedHints + 1} 条提示（共 {activeProblem.hints.length} 条）
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+
+            {!pauseAi && (
+              <div className="border-t border-[#122B24]/8 pt-4">
+                <div className="mb-2 text-xs font-bold text-[#154A3A]">同构迁移练习</div>
+                <button
+                  type="button"
+                  disabled={variantBusy}
+                  onClick={handleGenerateVariant}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#122B24]/12 bg-white px-3.5 py-2 text-xs font-semibold text-[#152522] hover:bg-[#EAF4EE] disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[#1F6852]" />
+                  {variantBusy ? 'AI 正在出变式题…' : '生成一道 AI 变式题'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const rightTopEditor = (
+    <div className="studio-card flex h-full flex-col overflow-hidden rounded-2xl">
+      {/* Editor Toolbar */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#122B24]/8 px-3.5 py-2">
+        <div className="flex items-center gap-2">
+          <CourseBadge lang={lang} size="xs" />
+          <span className="text-xs font-bold text-[#152522]">
+            {isOpen ? '你的开放题回答' : `${detail.lang_meta.name} 编辑器`}
+          </span>
+          {pauseAi && (
+            <span className="rounded-full bg-[#FFF8E8] px-2 py-0.5 text-[10.5px] font-semibold text-[#7A4D0B]">
+              {isOpen ? '离线态 · 可存草稿' : '本机判题'}
+            </span>
+          )}
+          {autoRecovered && (
+            <span className="rounded-full bg-[#EAF4EE] px-2 py-0.5 text-[10.5px] font-semibold text-[#154A3A]">
+              已恢复本地暂存
+            </span>
+          )}
+        </div>
+
+        {!isOpen && (
+          <div className="flex items-center gap-1.5">
+            {lang !== 'sql' && (
+              <button
+                type="button"
+                onClick={() => setShowStdinBox((v) => !v)}
+                className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                  showStdinBox
+                    ? 'border-[#1F6852] bg-[#EAF4EE] text-[#154A3A]'
+                    : 'border-[#122B24]/10 bg-[#F9FBFA] text-[#657975] hover:text-[#152522]'
+                }`}
+              >
+                自定义输入
+              </button>
+            )}
+            <div className="inline-flex items-center rounded-lg border border-[#122B24]/10 bg-[#F9FBFA] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setFontSize((s) => Math.max(12, s - 1))}
+                className="rounded px-1.5 py-0.5 font-mono text-[#435753] hover:bg-white"
+                title="缩小字号"
+                aria-label="缩小字号"
+              >
+                A-
+              </button>
+              <span className="px-1 font-mono text-[10px] text-[#657975] tabular-nums">{fontSize}</span>
+              <button
+                type="button"
+                onClick={() => setFontSize((s) => Math.min(18, s + 1))}
+                className="rounded px-1.5 py-0.5 font-mono text-[#435753] hover:bg-white"
+                title="放大字号"
+                aria-label="放大字号"
+              >
+                A+
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setEditorTheme(editorTheme === 'dark' ? 'light' : 'dark')}
+              title={editorTheme === 'dark' ? '切换浅色编辑器' : '切换深色编辑器'}
+              aria-label="切换编辑器明暗主题"
+              className="rounded-lg border border-[#122B24]/10 bg-[#F9FBFA] p-1 text-[#435753] hover:bg-white hover:text-[#154A3A]"
+            >
+              {editorTheme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Optional Custom Stdin Bar for Sandbox Run */}
+      {showStdinBox && !isOpen && lang !== 'sql' && (
+        <div className="flex items-start gap-2 border-b border-[#122B24]/8 bg-[#F9FBFA] px-3.5 py-2">
+          <span className="pt-1 text-[11px] font-semibold text-[#657975] shrink-0">Stdin:</span>
+          <textarea
+            value={customStdin}
+            onChange={(e) => setCustomStdin(e.target.value)}
+            rows={2}
+            placeholder="输入测试数据（仅用于「试运行」）…"
+            className="flex-1 resize-none rounded-lg border border-[#122B24]/12 bg-white px-2.5 py-1 font-mono text-xs focus:border-[#1F6852] focus:outline-none"
+          />
+        </div>
+      )}
+
+      {/* Editor Canvas */}
+      <div className="min-h-[180px] flex-1 p-2">
+        {isOpen ? (
+          <textarea
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            placeholder="用你自己的话作答，尽量给出具体依据、边界与验收步骤…"
+            className="h-full w-full resize-none rounded-xl border border-[#122B24]/12 bg-[#FAFDFB] p-3.5 text-sm leading-6 focus:border-[#1F6852] focus:outline-none"
+          />
+        ) : (
+          <Suspense
+            fallback={
+              <div
+                className={`flex h-full items-center justify-center rounded-lg text-xs ${
+                  editorTheme === 'light' ? 'bg-[#FAFDFB] text-[#657975]' : 'bg-[#101917] text-[#7DA095]'
+                }`}
+              >
+                正在加载编辑器…
+              </div>
+            }
+          >
+            <LazyCodeEditor
+              value={code}
+              lang={lang}
+              onChange={(val) => {
+                setCode(val);
+                if (activeErrorLine !== null) setActiveErrorLine(null);
+              }}
+              onRunShortcut={handleRun}
+              onSubmitShortcut={handleJudge}
+              onSaveDraftShortcut={handleSaveDraft}
+              themeMode={editorTheme}
+              fontSize={fontSize}
+              errorLine={activeErrorLine}
+            />
+          </Suspense>
+        )}
+      </div>
+
+      {/* Fixed Primary Action Bar: Run (Ctrl+') + Submit (Ctrl+Enter) */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#122B24]/8 bg-[#F9FBFA] px-3.5 py-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-[#657975]">把握度</span>
+          {CONFIDENCE_PILLS.map((p) => (
+            <button
+              key={p.key}
+              type="button"
+              onClick={() => setConfidence(p.key)}
+              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
+                confidence === p.key
+                  ? 'bg-[#1F6852] text-white'
+                  : 'border border-[#122B24]/10 bg-white text-[#657975] hover:bg-[#EAF4EE]'
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {!bootstrap?.public_deploy && !variant && (
+            <button
+              type="button"
+              disabled={!code.trim() || draftInfo?.code === code}
+              onClick={handleSaveDraft}
+              title="保存持久草稿 (Ctrl+S)"
+              className="inline-flex items-center gap-1 rounded-xl border border-[#122B24]/12 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#152522] hover:bg-[#EAF4EE] disabled:opacity-45"
+            >
+              <Save className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">存草稿</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleResetCode}
+            title="重置为初始模板"
+            className="inline-flex items-center gap-1 rounded-xl border border-[#122B24]/12 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#152522] hover:bg-[#F2F5F3]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">重置</span>
+          </button>
+          {!isOpen && !bootstrap?.public_deploy && (
+            <button
+              type="button"
+              disabled={running || judging}
+              onClick={handleRun}
+              title="沙箱试运行，不记错题 (Ctrl+')"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#1F6852]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE] disabled:opacity-50"
+            >
+              <TerminalSquare className="h-3.5 w-3.5" />
+              <span>{running ? '运行中…' : '试运行'}</span>
+              {!running && (
+                <kbd className="hidden rounded bg-[#EAF4EE] px-1 py-0.5 font-mono text-[10px] text-[#154A3A] xl:inline">
+                  Ctrl&apos;
+                </kbd>
+              )}
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={judging || alreadyJudged || (pauseAi && isOpen)}
+            onClick={handleJudge}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1F6852] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#154A3A] disabled:opacity-50"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>{judging ? '判题中…' : isOpen ? '提交评判' : '提交判题'}</span>
+            {!isOpen && !judging && (
+              <kbd className="hidden rounded bg-white/15 px-1 py-0.5 font-mono text-[10px] font-medium text-white/90 sm:inline">
+                Ctrl↵
+              </kbd>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  const rightBottomPanel = (
+    <div className="studio-card flex h-full flex-col overflow-hidden rounded-2xl">
+      {/* Bottom 3 Tabs */}
+      <div className="flex shrink-0 items-center justify-between border-b border-[#122B24]/8 px-2.5 pt-1.5">
+        <div className="flex gap-1" role="tablist">
+          {[
+            { id: 'result', label: activeOutputMode === 'run' ? '试运行控制台' : '运行结果与反馈', icon: Terminal, hidden: false },
+            { id: 'chat', label: 'AI 老师答疑', icon: MessageSquare, hidden: pauseAi },
+            {
+              id: 'history',
+              label: `草稿与历史${draftInfo ? ' · 草稿' : ''}${detail.attempt_count ? ` (${detail.attempt_count})` : ''}`,
+              icon: History,
+              hidden: Boolean(bootstrap?.public_deploy || variant),
+            },
+          ]
+            .filter((t) => !t.hidden)
+            .map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={rightTab === t.id}
+                  onClick={() => setRightTab(t.id as typeof rightTab)}
+                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
+                    rightTab === t.id
+                      ? 'border-[#1F6852] text-[#154A3A]'
+                      : 'border-transparent text-[#657975] hover:text-[#152522]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {t.label}
+                </button>
+              );
+            })}
+        </div>
+
+        {/* Quick toggle between Sandbox Run & Judge Result when both exist */}
+        {rightTab === 'result' && runRes && result && (
+          <div className="mr-1 inline-flex rounded-lg bg-[#EFF3F1] p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setActiveOutputMode('run')}
+              className={`rounded-md px-2 py-0.5 font-semibold ${
+                activeOutputMode === 'run' ? 'bg-white text-[#154A3A] shadow-2xs' : 'text-[#657975]'
+              }`}
+            >
+              试运行
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveOutputMode('judge')}
+              className={`rounded-md px-2 py-0.5 font-semibold ${
+                activeOutputMode === 'judge' ? 'bg-white text-[#154A3A] shadow-2xs' : 'text-[#657975]'
+              }`}
+            >
+              判题结果
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Body */}
+      <div className="custom-scroll flex-1 overflow-y-auto p-4">
+        {rightTab === 'result' && (
+          <div className="space-y-3">
+            {actionError && (
+              <div className="rounded-xl border border-[#F2C7CC] bg-[#FFF5F5] px-3.5 py-2 text-xs text-[#9D2E3C]">
+                {actionError}
+              </div>
+            )}
+
+            {/* Empty State */}
+            {!activeOutputMode && (
+              <div className="py-8 text-center text-xs text-[#657975]">
+                按 <code>Ctrl+&apos;</code> 随时<strong>试运行</strong>调试（不记错题），确认无误后按{' '}
+                <code>Ctrl+Enter</code> <strong>提交判题</strong>。
+              </div>
+            )}
+
+            {/* MODE A: Sandbox Run Output */}
+            {activeOutputMode === 'run' && runRes && (
+              <div className="space-y-3">
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs ${
+                    runRes.ok
+                      ? 'border-[#B8DCCB] bg-[#F4FAF6] text-[#154A3A]'
+                      : 'border-[#F2C7CC] bg-[#FFF5F5] text-[#9D2E3C]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-bold">
+                    {runRes.ok ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
+                    <span>
+                      {runRes.ok ? '试运行完成（未计入提交与错题）' : runRes.error_headline || '试运行出错'}
+                    </span>
+                    {runRes.error_line && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveErrorLine(runRes.error_line)}
+                        className="rounded-md bg-[#C83E4D] px-2 py-0.5 text-[11px] font-semibold text-white"
+                      >
+                        第 {runRes.error_line} 行
+                      </button>
+                    )}
+                  </div>
+                  <span className="tabular-nums text-[#657975]">{runRes.elapsed_ms} ms</span>
+                </div>
+
+                {runRes.ok && runRes.rows !== null ? (
+                  <SqlTableView
+                    title="SQL 试运行结果"
+                    headers={runRes.headers}
+                    rows={runRes.rows}
+                    rowCount={runRes.row_count}
+                    truncated={runRes.truncated}
+                  />
+                ) : runRes.ok ? (
+                  <div>
+                    <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[#657975]">
+                      <span>标准输出 (stdout)</span>
+                      {runRes.stdout && (
+                        <button
+                          type="button"
+                          onClick={() => copyOutput(runRes.stdout)}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1F6852] hover:underline"
+                        >
+                          {copiedOut ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                          {copiedOut ? '已复制' : '复制'}
+                        </button>
+                      )}
+                    </div>
+                    <pre className="custom-scroll max-h-48 overflow-auto rounded-xl bg-[#101917] p-3 font-mono text-xs text-[#E4EFEA]">
+                      {runRes.stdout || '(无输出)'}
+                    </pre>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {runRes.friendly_hint && (
+                      <div className="rounded-xl border border-[#F0D7A2] bg-[#FFFDF6] px-3.5 py-2 text-xs text-[#7A4D0B]">
+                        {runRes.friendly_hint}
+                      </div>
+                    )}
+                    <pre className="custom-scroll max-h-44 overflow-auto whitespace-pre-wrap rounded-xl bg-[#7F1D1D] p-3 font-mono text-[11px] text-white">
+                      {runRes.stderr}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* MODE B: Official Judge Result */}
+            {activeOutputMode === 'judge' && result && (
+              <>
+                {result.retryable ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-[#F0D7A2] bg-[#FFF8E8] px-4 py-3 text-sm text-[#7A4D0B]">
+                    <AlertTriangle className="h-4 w-4 shrink-0" />
+                    <span>{result.retry_notice || result.ai_feedback}</span>
+                  </div>
+                ) : (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-sm ${
+                      result.passed
+                        ? 'border-[#BEE4D9] bg-[#F0F9F6] text-[#126B57]'
+                        : 'border-[#F2C7CC] bg-[#FFF5F5] text-[#9D2E3C]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2 font-bold">
+                      {result.passed ? <CheckCircle2 className="h-4 w-4" /> : <XCircle className="h-4 w-4" />}
+                      <span>
+                        {result.passed ? '通过！' : result.error_headline || '未通过'}
+                        {result.tip ? ` ${result.tip}` : ''}
+                      </span>
+                      {!result.passed && result.error_line && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveErrorLine(result.error_line ?? null)}
+                          className="rounded-md bg-[#C83E4D] px-2 py-0.5 text-[11px] font-semibold text-white"
+                        >
+                          定位第 {result.error_line} 行
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 text-xs font-medium tabular-nums">
+                      {result.elapsed_ms > 0 && <span>{result.elapsed_ms} ms</span>}
+                      {result.test_count > 1 && (
+                        <span>
+                          测试 {result.passed_count}/{result.test_count} 组
+                        </span>
+                      )}
+                      {result.replayed && <span>（重复提交，沿用上次结果）</span>}
+                    </div>
+                  </div>
+                )}
+
+                {!result.retryable && result.calibration === 'overconfident' && (
+                  <div className="rounded-xl border border-[#F0D7A2] bg-[#FFFDF6] px-3.5 py-2 text-xs text-[#7A4D0B]">
+                    <strong>校准提示：</strong>提交前把握较高但本次未通过，建议重点核对下方输出差异或漏掉的边界条件。
+                  </div>
+                )}
+
+                {/* SQL Structured Table Comparison OR Text Output Comparison */}
+                {!isOpen && !result.retryable && !result.replayed && (
+                  lang === 'sql' && result.actual_rows && result.expected_rows ? (
+                    <div className="grid gap-3 xl:grid-cols-2">
+                      <SqlTableView
+                        title={result.passed ? '参考结果' : '期望结果'}
+                        headers={result.sql_headers}
+                        rows={result.expected_rows}
+                      />
+                      <SqlTableView
+                        title="你的查询结果"
+                        headers={result.sql_headers}
+                        rows={result.actual_rows}
+                        compareRows={result.passed ? null : result.expected_rows}
+                      />
+                    </div>
+                  ) : (
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div>
+                        <div className="mb-1 text-xs font-semibold text-[#657975]">
+                          {result.passed ? '参考输出' : '期望输出'}
+                        </div>
+                        <pre className="custom-scroll max-h-40 overflow-auto rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] p-3 font-mono text-xs text-[#152522]">
+                          {result.expected_display || '(空)'}
+                        </pre>
+                      </div>
+                      <div>
+                        <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[#657975]">
+                          <span>你的输出</span>
+                          {result.actual_display && (
+                            <button
+                              type="button"
+                              onClick={() => copyOutput(result.actual_display)}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1F6852] hover:underline"
+                            >
+                              {copiedOut ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                              {copiedOut ? '已复制' : '复制'}
+                            </button>
+                          )}
+                        </div>
+                        <pre className="custom-scroll max-h-40 overflow-auto rounded-xl bg-[#101917] p-3 font-mono text-xs text-[#E4EFEA]">
+                          {result.actual_display || '(空)'}
+                        </pre>
+                      </div>
+                    </div>
+                  )
+                )}
+
+                {result.diff_hint && !result.tip && (
+                  <div className="text-xs text-[#657975]">提示：{result.diff_hint}</div>
+                )}
+
+                {result.stderr && (
+                  <div className="rounded-xl border border-[#F2C7CC] bg-[#7F1D1D] p-3 text-xs text-white">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono">{result.stderr.split('\n')[0]}</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowStderr((v) => !v)}
+                        className="shrink-0 underline"
+                      >
+                        {showStderr ? '收起错误' : '展开完整错误'}
+                      </button>
+                    </div>
+                    {showStderr && (
+                      <pre className="custom-scroll mt-2 max-h-48 overflow-auto whitespace-pre-wrap font-mono text-[11px] opacity-90">
+                        {result.stderr}
+                      </pre>
+                    )}
+                  </div>
+                )}
+
+                {result.open_grade && result.open_grade.dimensions.length > 0 && (
+                  <div className="overflow-x-auto rounded-xl border border-[#122B24]/10">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-[#EAF4EE] text-[#154A3A]">
+                        <tr>
+                          <th className="px-3 py-2">维度</th>
+                          <th className="px-3 py-2">状态</th>
+                          <th className="px-3 py-2">引用原句证据</th>
+                          <th className="px-3 py-2">点评</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {result.open_grade.dimensions.map((d, idx) => (
+                          <tr key={idx} className="border-t border-[#122B24]/8">
+                            <td className="px-3 py-2 font-semibold">{d.name}</td>
+                            <td className="px-3 py-2">
+                              <span
+                                className={`rounded-full px-2 py-0.5 font-semibold ${
+                                  d.status === 'hit'
+                                    ? 'bg-[#EAF4EE] text-[#126B57]'
+                                    : d.status === 'uncertain'
+                                      ? 'bg-[#FFF8E8] text-[#7A4D0B]'
+                                      : 'bg-[#FFF0F1] text-[#9D2E3C]'
+                                }`}
+                              >
+                                {d.status === 'hit' ? '命中' : d.status === 'uncertain' ? '待复核' : '待补'} ({d.score})
+                              </span>
+                            </td>
+                            <td className="px-3 py-2 text-[#657975]">{d.evidence || '（未摘录到直接原句）'}</td>
+                            <td className="px-3 py-2">{d.comment}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {result.ai_feedback && !result.retryable && (
+                  <div className="rounded-xl border border-[#F0D7A2] border-l-4 border-l-[#D28A17] bg-[#FFFDF7] p-3.5 text-sm">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-[#7A4D0B]">
+                        {result.feedback_source === 'local_rule'
+                          ? '本机规则核对'
+                          : result.feedback_source === 'degraded'
+                            ? '离线兜底提示'
+                            : 'AI 辅助点评 · 请对照代码或原文核验'}
+                      </span>
+                      {!bootstrap?.public_deploy && result.feedback_source !== 'degraded' && (
+                        <div className="flex items-center gap-1.5 text-[11px] text-[#657975]">
+                          <span>反馈有具体依据吗？</span>
+                          <button
+                            type="button"
+                            onClick={() => handleVerifyFeedback(true)}
+                            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 ${
+                              fbVerified === true
+                                ? 'border-[#138A6E] bg-[#EAF4EE] text-[#126B57]'
+                                : 'border-[#122B24]/12 bg-white hover:bg-[#F5F7F6]'
+                            }`}
+                          >
+                            <ThumbsUp className="h-3 w-3" /> 有依据
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleVerifyFeedback(false)}
+                            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 ${
+                              fbVerified === false
+                                ? 'border-[#C83E4D] bg-[#FFF0F1] text-[#9D2E3C]'
+                                : 'border-[#122B24]/12 bg-white hover:bg-[#F5F7F6]'
+                            }`}
+                          >
+                            <ThumbsDown className="h-3 w-3" /> 偏模糊
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <MarkdownView content={result.ai_feedback} />
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {result.passed && !variant && (nextReview || nextTopicProblem) && (
+                    <button
+                      type="button"
+                      onClick={goNextProblem}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#1F6852] px-4 py-2 text-xs font-semibold text-white hover:bg-[#154A3A]"
+                    >
+                      <span>{nextReview ? `继续复习：${nextReview.title} →` : `下一题：${nextTopicProblem?.title} →`}</span>
+                      <kbd className="hidden rounded bg-white/15 px-1 py-0.5 font-mono text-[10px] sm:inline">Alt→</kbd>
+                    </button>
+                  )}
+                  {result.reference_answer && (
+                    <button
+                      type="button"
+                      onClick={() => setShowRef((v) => !v)}
+                      className="rounded-xl border border-[#122B24]/12 bg-white px-3.5 py-2 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                    >
+                      {showRef ? '收起参考实现' : '通过后对照参考实现'}
+                    </button>
+                  )}
+                </div>
+                {showRef && result.reference_answer && (
+                  <pre className="custom-scroll max-h-56 overflow-auto rounded-xl bg-[#101917] p-3 font-mono text-xs text-[#E4EFEA]">
+                    <code>{result.reference_answer}</code>
+                  </pre>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {rightTab === 'chat' && !pauseAi && (
+          <div className="flex h-full flex-col gap-3">
+            <div className="custom-scroll flex-1 space-y-2 overflow-y-auto">
+              {chatHistory.length === 0 ? (
+                <div className="py-6 text-center text-xs text-[#657975]">
+                  针对本题、刚看到的报错或本节讲义随时提问（AI 辅助回答，建议回到代码与运行输出核验）。
+                </div>
+              ) : (
+                chatHistory.map((m, idx) => (
+                  <div
+                    key={idx}
+                    className={`rounded-xl px-3.5 py-2.5 text-sm ${
+                      m.role === 'user'
+                        ? 'bg-[#EAF4EE] text-[#154A3A]'
+                        : 'border border-[#122B24]/10 bg-[#F9FBFA] text-[#152522]'
+                    }`}
+                  >
+                    <div className="mb-1 text-[11px] font-bold">
+                      {m.role === 'user' ? '你' : 'AI 辅助答疑（请结合运行结果核验）'}
+                    </div>
+                    <MarkdownView content={m.text} />
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="flex gap-2">
+              <input
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    handleChatSend();
+                  }
+                }}
+                placeholder="输入你的疑问，按 Enter 发送…"
+                className="flex-1 rounded-xl border border-[#122B24]/15 bg-white px-3 py-2 text-sm focus:border-[#1F6852] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={chatBusy || !chatInput.trim()}
+                onClick={handleChatSend}
+                className="inline-flex items-center gap-1 rounded-xl bg-[#1F6852] px-4 py-2 text-xs font-semibold text-white hover:bg-[#154A3A] disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                发送
+              </button>
+            </div>
+          </div>
+        )}
+
+        {rightTab === 'history' && !bootstrap?.public_deploy && !variant && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] p-3.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-[#152522]">
+                  本机草稿 {draftInfo ? `· 保存于 ${draftInfo.saved_at}` : '· 暂无'}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {undoBackup !== null && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCode(undoBackup);
+                        setUndoBackup(null);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#122B24]/15 bg-white px-2.5 py-1 font-semibold text-[#154A3A]"
+                    >
+                      <Undo2 className="h-3 w-3" /> 撤销替换
+                    </button>
+                  )}
+                  {draftInfo && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUndoBackup(code);
+                          setCode(draftInfo.code);
+                          toast('已恢复本机草稿到编辑区', 'info');
+                        }}
+                        className="rounded-lg bg-[#1F6852] px-2.5 py-1 font-semibold text-white hover:bg-[#154A3A]"
+                      >
+                        恢复到编辑区
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDeleteDraft}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#F2C7CC] bg-white px-2.5 py-1 font-semibold text-[#C83E4D]"
+                      >
+                        <Trash2 className="h-3 w-3" /> 删除
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+              {draftInfo && (
+                <pre className="custom-scroll mt-2 max-h-28 overflow-auto rounded-lg bg-[#101917] p-2.5 font-mono text-[11px] text-[#E4EFEA]">
+                  {draftInfo.code}
+                </pre>
+              )}
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-bold text-[#152522]">提交历史</div>
+                <div className="inline-flex rounded-lg bg-[#F0F4F2] p-0.5">
+                  {([
+                    ['all', '全部'],
+                    ['fail', '未通过'],
+                    ['pass', '通过'],
+                  ] as const).map(([k, lbl]) => (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => setHistoryFilter(k)}
+                      className={`rounded-md px-2.5 py-0.5 text-[11px] font-semibold ${
+                        historyFilter === k ? 'bg-white text-[#154A3A] shadow-2xs' : 'text-[#657975]'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {historyRows.length === 0 ? (
+                <div className="text-xs text-[#657975]">当前筛选范围暂无提交记录。</div>
+              ) : (
+                <div className="grid gap-3 md:grid-cols-12">
+                  <div className="space-y-1 md:col-span-4">
+                    {historyRows.map((row) => (
+                      <button
+                        key={row.id}
+                        type="button"
+                        onClick={() => setSelectedHistId(row.id)}
+                        className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs tabular-nums ${
+                          selectedHistId === row.id
+                            ? 'border-[#1F6852] bg-[#EAF4EE] font-semibold text-[#154A3A]'
+                            : 'border-[#122B24]/10 hover:bg-[#F9FBFA]'
+                        }`}
+                      >
+                        <span>
+                          #{row.id} · {row.ts.slice(5)}
+                        </span>
+                        <span className={row.passed ? 'text-[#126B57]' : 'text-[#C83E4D]'}>
+                          {row.passed ? '通过' : '未通过'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="space-y-2 md:col-span-8">
+                    {histDetail && (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="inline-flex items-center gap-1.5 text-xs text-[#657975]">
+                            <input
+                              type="checkbox"
+                              checked={showDiff}
+                              onChange={(e) => setShowDiff(e.target.checked)}
+                              className="accent-[#1F6852]"
+                            />
+                            与当前编辑区逐行对比
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUndoBackup(code);
+                              setCode(histDetail.code);
+                              toast('已替换编辑区代码', 'info');
+                            }}
+                            className="rounded-lg border border-[#1F6852]/40 px-2.5 py-1 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                          >
+                            用此版本替换编辑区
+                          </button>
+                        </div>
+                        {showDiff ? (
+                          <pre className="custom-scroll max-h-48 overflow-auto rounded-xl bg-[#101917] p-3 font-mono text-[11px] leading-5">
+                            {diffLines(code, histDetail.code).map((part, i) => (
+                              <span
+                                key={i}
+                                className={
+                                  part.added
+                                    ? 'block bg-[#138A6E]/30 text-[#A7F3D0]'
+                                    : part.removed
+                                      ? 'block bg-[#C83E4D]/30 text-[#FECACA]'
+                                      : 'block text-[#E4EFEA]'
+                                }
+                              >
+                                {part.value}
+                              </span>
+                            ))}
+                          </pre>
+                        ) : (
+                          <pre className="custom-scroll max-h-48 overflow-auto rounded-xl bg-[#101917] p-3 font-mono text-[11px] text-[#E4EFEA]">
+                            {histDetail.code}
+                          </pre>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="page-enter space-y-2.5">
+      {/* Sleek IDE Breadcrumb Header + Zen Mode Toggle */}
+      <div className="studio-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleBack}
+            className="inline-flex items-center gap-1 rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] px-2.5 py-1.5 text-xs font-semibold text-[#152522] hover:bg-[#EAF4EE]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            返回
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDrawerOpen(true)}
+            className="inline-flex max-w-full items-center gap-2 rounded-xl border border-[#122B24]/10 bg-white px-3 py-1.5 text-xs font-semibold text-[#152522] transition-colors hover:border-[#1F6852]/40 hover:bg-[#F9FBFA]"
+          >
+            <ListTree className="h-3.5 w-3.5 shrink-0 text-[#1F6852]" />
+            <CourseBadge lang={lang} size="xs" />
+            <span className="hidden max-w-[160px] truncate text-[#657975] sm:inline">{detail.topic.title}</span>
+            <span className="hidden text-[#B9C6C0] sm:inline">/</span>
+            <span className="max-w-[220px] truncate text-[#152522]">{detail.problem.title}</span>
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                detail.status === 'solved'
+                  ? 'bg-[#138A6E]'
+                  : detail.status === 'wrong'
+                    ? 'bg-[#C83E4D]'
+                    : 'bg-[#C5D1CB]'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {reviewQueue && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setSkipOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#122B24]/10 px-2.5 py-1.5 text-xs font-semibold text-[#657975] hover:bg-[#F5F7F6]"
+              >
+                <SkipForward className="h-3.5 w-3.5" />
+                暂跳过
+              </button>
+              {skipOpen && (
+                <div className="absolute right-0 top-10 z-30 w-56 rounded-2xl border border-[#122B24]/12 bg-white p-2 shadow-xl">
+                  <div className="px-2 py-1 text-[11px] font-bold text-[#152522]">跳过本题（默认保留原因未知）</div>
+                  <div className="space-y-0.5">
+                    {[
+                      { k: 'unknown', label: '直接跳过（保留原因未知）' },
+                      { k: 'concept_gap', label: '概念还不稳' },
+                      { k: 'expression_stuck', label: '写法或表达卡住' },
+                      { k: 'no_time', label: '暂时没时间' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.k}
+                        type="button"
+                        onClick={() => handleSkip(opt.k)}
+                        className="block w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-[#152522] hover:bg-[#EAF4EE]"
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Zen Focus Mode Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              const next = !zenMode;
+              setZenMode(next);
+              toast(next ? '已进入专注模式（按 Esc 或 Z 退出）' : '已退出专注模式', 'info');
+            }}
+            title={zenMode ? '退出专注模式 (Esc / Z)' : '全屏专注模式 (Z)'}
+            aria-label={zenMode ? '退出专注模式' : '进入专注模式'}
+            className={`hidden items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors lg:inline-flex ${
+              zenMode
+                ? 'border-[#1F6852] bg-[#EAF4EE] text-[#154A3A]'
+                : 'border-[#122B24]/10 text-[#657975] hover:bg-[#EAF4EE] hover:text-[#154A3A]'
+            }`}
+          >
+            {zenMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            <span>{zenMode ? '退出专注' : '专注'}</span>
+          </button>
+
+          {/* Topic Prev/Next */}
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              disabled={currentTopicIdx <= 0}
+              onClick={() => {
+                const prev = topics[currentTopicIdx - 1];
+                if (prev?.problems[0]) navigate(problemUrl(lang, prev.problems[0].id));
+              }}
+              className="rounded-lg border border-[#122B24]/10 p-1.5 text-[#657975] hover:bg-[#EAF4EE] disabled:opacity-35"
+              aria-label="上一个专题"
+              title="上一个专题"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={currentTopicIdx < 0 || currentTopicIdx >= topics.length - 1}
+              onClick={() => {
+                const nxt = topics[currentTopicIdx + 1];
+                if (nxt?.problems[0]) navigate(problemUrl(lang, nxt.problems[0].id));
+              }}
+              className="rounded-lg border border-[#122B24]/10 p-1.5 text-[#657975] hover:bg-[#EAF4EE] disabled:opacity-35"
+              aria-label="下一个专题"
+              title="下一个专题"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Slide-Over Problem Outline Drawer */}
+      {drawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex bg-black/30 backdrop-blur-[1px]"
+          onClick={() => setDrawerOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="课程题单目录"
+        >
+          <div
+            className="flex h-full w-[340px] max-w-[88vw] flex-col bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#122B24]/8 px-4 py-3">
+              <div className="flex items-center gap-2">
+                <CourseBadge lang={lang} size="sm" />
+                <div>
+                  <div className="text-sm font-bold text-[#152522]">{detail.lang_meta.name} 题单</div>
+                  <div className="text-[11px] text-[#657975] tabular-nums">{topics.length} 个专题</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                className="rounded-lg p-1.5 text-[#657975] hover:bg-[#EAF4EE]"
+                aria-label="关闭题单"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="border-b border-[#122B24]/8 p-3">
+              <div className="flex items-center gap-2 rounded-xl border border-[#122B24]/12 bg-[#F9FBFA] px-3 py-1.5">
+                <Search className="h-3.5 w-3.5 text-[#657975]" />
+                <input
+                  autoFocus
+                  value={drawerQuery}
+                  onChange={(e) => setDrawerQuery(e.target.value)}
+                  placeholder="搜索本课程专题或题目…"
+                  className="w-full bg-transparent text-xs text-[#152522] focus:outline-none"
+                />
+              </div>
+            </div>
+            <div className="custom-scroll flex-1 overflow-y-auto p-3 space-y-4">
+              {filteredTopics.map((t) => {
+                const solvedCount = t.problems.filter((p) => p.status === 'solved').length;
+                return (
+                  <div key={t.slug} className="space-y-1">
+                    <div className="flex items-center justify-between px-2 text-[11px] font-bold text-[#657975]">
+                      <span className="truncate">{t.title}</span>
+                      <span className="shrink-0 tabular-nums">
+                        {solvedCount}/{t.problems.length}
+                      </span>
+                    </div>
+                    {t.problems.map((p) => {
+                      const active = p.id === detail.problem.id;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setDrawerOpen(false);
+                            navigate(problemUrl(lang, p.id));
+                          }}
+                          className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
+                            active
+                              ? 'bg-[#EAF4EE] font-semibold text-[#154A3A]'
+                              : 'text-[#152522] hover:bg-[#F5F7F6]'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={`h-2 w-2 shrink-0 rounded-full ${
+                                p.status === 'solved'
+                                  ? 'bg-[#138A6E]'
+                                  : p.status === 'wrong'
+                                    ? 'bg-[#C83E4D]'
+                                    : 'bg-[#CFD9D4]'
+                              }`}
+                            />
+                            <span className="truncate">{p.title}</span>
+                          </span>
+                          {p.has_draft && (
+                            <span className="shrink-0 rounded bg-[#FFF8E8] px-1.5 py-0.5 text-[10px] font-semibold text-[#7A4D0B]">
+                              草稿
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Self-Check Studio OR Resizable Coding Workbench */}
+      {detail.problem.judge_mode === 'self_check' && detail.self_check ? (
+        <SelfCheckWorkspace
+          problemId={detail.problem.id}
+          title={detail.problem.title}
+          hints={detail.problem.hints}
+          lessonMd={detail.topic.lesson_md}
+          selfCheck={detail.self_check}
+          onPassed={() => {}}
+          onRefresh={() => {
+            lastBoundPidRef.current = '';
+            refreshDetail(true);
+          }}
+        />
+      ) : isMobile ? (
+        <div className="space-y-3">
+          <div className="min-h-[300px]">{leftPaneContent}</div>
+          <div className="h-[340px]">{rightTopEditor}</div>
+          <div className="min-h-[240px]">{rightBottomPanel}</div>
+        </div>
+      ) : (
+        <div className={zenMode ? 'h-[calc(100vh-76px)] min-h-[600px]' : 'h-[calc(100vh-88px)] min-h-[580px]'}>
+          <PanelGroup direction="horizontal" autoSaveId="ls-practice-hsplit">
+            <Panel defaultSize={42} minSize={26}>
+              {leftPaneContent}
+            </Panel>
+            <PanelResizeHandle className="mx-1 w-2 rounded-full">
+              <div className="h-8 w-1 rounded-full bg-[#122B24]/15" />
+            </PanelResizeHandle>
+            <Panel defaultSize={58} minSize={34}>
+              <PanelGroup direction="vertical" autoSaveId="ls-practice-vsplit">
+                <Panel defaultSize={58} minSize={30}>
+                  {rightTopEditor}
+                </Panel>
+                <PanelResizeHandle className="my-1 h-2 rounded-full">
+                  <div className="h-1 w-8 rounded-full bg-[#122B24]/15" />
+                </PanelResizeHandle>
+                <Panel defaultSize={42} minSize={22}>
+                  {rightBottomPanel}
+                </Panel>
+              </PanelGroup>
+            </Panel>
+          </PanelGroup>
+        </div>
+      )}
+    </div>
+  );
+}

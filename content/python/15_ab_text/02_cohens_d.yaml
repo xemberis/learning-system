@@ -2,10 +2,11 @@ title: "Cohen's d 效应量"
 topic: "15_ab_text"
 difficulty: 3
 tags: ["effect-size", "cohens-d"]
+output_spacing: numeric
 statement: |
-  两组数据 a=[85,92,78,88,95]、b=[72,68,75,82,70]，写函数算 Cohen's d，输出**保留 3 位小数**。
+  两组数据 a=[85,92,78,88,95]、b=[72,68,75,82,70]，用 A 组均值减 B 组均值，除以合并样本标准差。写函数算 Cohen's d，输出**保留 3 位小数**。
 
-  应约 2.281（大效应）。
+  应约 2.349（大效应）。
 starter_code: |
   import numpy as np
 

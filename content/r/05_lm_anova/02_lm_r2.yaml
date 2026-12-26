@@ -6,7 +6,7 @@ judge_mode: run
 statement: |
   同上数据，输出 **R²**（保留 3 位小数）。
 
-  应约 0.711。
+  应约 0.727。
 starter_code: |
   df <- data.frame(x=c(1,2,3,4,5), y=c(2,4,5,4,6))
   # lm 后用 summary(model)$r.squared

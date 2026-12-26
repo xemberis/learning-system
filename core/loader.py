@@ -9,6 +9,8 @@ from typing import List, Optional
 
 import yaml
 
+_YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
 logger = logging.getLogger(__name__)
 
 _DEFAULT_CONTENT = str(Path(__file__).resolve().parent.parent / "content")
@@ -41,6 +43,11 @@ class Problem:
     judge_mode: str = "run"
     rubric: Optional[str] = None
     reference_answer: Optional[str] = None
+    checkpoint: Optional[dict] = None
+    output_spacing: str = "exact"
+    sql_order: str = "auto"
+    sql_tie_columns: list[int] = field(default_factory=list)
+    sql_decimal_columns: list[int] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -68,6 +75,8 @@ class LoadDiag:
 
 _cache: dict = {}
 _cache_key: dict = {}
+_problem_index: dict = {}
+_file_stamps: dict = {}
 _last_load_errors: List[LoadDiag] = []
 
 
@@ -118,22 +127,44 @@ _sig_cache: dict = {}  # lang_dir -> (sig, monotonic_ts)
 
 
 def _signature(lang_dir: str) -> tuple:
-    """内容文件 mtime 元组——仅统计 .yaml/.md，避免无关文件触发缓存失效。"""
+    """课件和题面使用纳秒时间与文件大小，同错题页的校验口径保持一致。"""
     now = time.monotonic()
     hit = _sig_cache.get(lang_dir)
     if hit is not None and now - hit[1] < _SIG_TTL_SEC:
         return hit[0]
     sig = []
-    for base, _, files in os.walk(lang_dir):
-        for f in sorted(files):
-            ext = os.path.splitext(f)[1].lower()
-            if ext not in _SIG_EXTENSIONS:
-                continue
-            fp = os.path.join(base, f)
+
+    def _walk(cur: str, prefix: str) -> None:
+        dirs = []
+        files = []
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            dirs.append(entry)
+                        else:
+                            name = entry.name
+                            dot = name.rfind(".")
+                            if dot != -1 and name[dot:].lower() in _SIG_EXTENSIONS:
+                                files.append(entry)
+                    except OSError:
+                        pass
+        except OSError:
+            return
+        files.sort(key=lambda e: e.name)
+        for entry in files:
             try:
-                sig.append((os.path.relpath(fp, lang_dir).replace("\\", "/"), os.path.getmtime(fp)))
+                info = entry.stat(follow_symlinks=False)
+                rel = f"{prefix}/{entry.name}" if prefix else entry.name
+                sig.append((rel, (info.st_mtime_ns, info.st_size)))
             except OSError:
                 pass
+        dirs.sort(key=lambda e: e.name)
+        for d in dirs:
+            _walk(d.path, f"{prefix}/{d.name}" if prefix else d.name)
+
+    _walk(lang_dir, "")
     sig = tuple(sig)
     _sig_cache[lang_dir] = (sig, now)
     return sig
@@ -143,13 +174,34 @@ def invalidate_cache() -> None:
     """清空题库缓存（含签名 memo）。测试与性能基线使用；正常运行时无需调用。"""
     _cache.clear()
     _cache_key.clear()
+    _problem_index.clear()
+    _file_stamps.clear()
     _sig_cache.clear()
+
+
+def valid_content_component(name: str) -> bool:
+    """导入的课程名和题号分段只允许单个文件名，不能作为路径或通配模式使用。"""
+    return (isinstance(name, str) and bool(name) and name not in {".", ".."}
+            and not any(ch in name for ch in "/\\:*?[]\x00"))
+
+
+def refresh_changed_problem(lang: str, problem_id: str, stamp) -> None:
+    """页面已观察到文件变化时，避免在两秒签名缓存内把旧题重新挂到新时间戳。"""
+    key = (_DEFAULT_CONTENT, lang)
+    stamps = _file_stamps.get(key)
+    if stamps is None or not problem_id.startswith(f"{lang}/"):
+        return
+    relative_path = problem_id[len(lang) + 1:] + ".yaml"
+    if stamps.get(relative_path) != stamp:
+        _sig_cache.pop(os.path.join(_DEFAULT_CONTENT, lang), None)
 
 
 def load_language(lang: str, content_dir: Optional[str] = None) -> List[Topic]:
     base = content_dir or _DEFAULT_CONTENT
-    lang_dir = os.path.join(base, lang)
     _last_load_errors.clear()
+    if not valid_content_component(lang):
+        return []
+    lang_dir = os.path.join(base, lang)
     if not os.path.isdir(lang_dir):
         return []
 
@@ -167,7 +219,7 @@ def load_language(lang: str, content_dir: Optional[str] = None) -> List[Topic]:
             try:
                 with open(lesson_path, "r", encoding="utf-8") as f:
                     lesson_md = f.read()
-            except OSError as e:
+            except (OSError, UnicodeDecodeError) as e:
                 # l1007-36（l1007-19 遗留·通道统一批第一件）：lesson 面接诊断通道——
                 # 与 yaml 面同走 _record_load_error（error_type=OSError ∈ 内容错组，
                 # 分组口径见 l1007-32 注记），UI 诊断面不再漏 lesson 读取失败。
@@ -181,7 +233,7 @@ def load_language(lang: str, content_dir: Optional[str] = None) -> List[Topic]:
             # 两组对应下方三个 except 捕获段与 _record_load_error 的 error_type 记录面。
             try:
                 with open(yaml_path, "r", encoding="utf-8") as f:
-                    data = yaml.safe_load(f) or {}
+                    data = yaml.load(f, Loader=_YAML_LOADER) or {}
             except (yaml.YAMLError, OSError, UnicodeDecodeError) as e:
                 _record_load_error(yaml_path, e)
                 continue
@@ -205,6 +257,8 @@ def load_language(lang: str, content_dir: Optional[str] = None) -> List[Topic]:
 
     _cache[key] = topics
     _cache_key[key] = sig
+    _file_stamps[key] = dict(sig)
+    _problem_index[key] = {problem.id: (topic, problem) for topic in topics for problem in topic.problems}
     return topics
 
 
@@ -233,6 +287,9 @@ def _build_problem(lang: str, slug: str, yaml_path: str, data: dict) -> Problem:
     else:
         rubric = None
 
+    if data.get("judge_mode") == "self_check":
+        from core.self_check import validate_checkpoint
+        validate_checkpoint(data)
     return Problem(
         id=pid,
         title=str(data.get("title") or problem_slug),
@@ -249,11 +306,20 @@ def _build_problem(lang: str, slug: str, yaml_path: str, data: dict) -> Problem:
         judge_mode=str(data.get("judge_mode") or "run"),
         rubric=rubric,
         reference_answer=data.get("reference_answer"),
+        checkpoint=data.get("checkpoint"),
+        output_spacing=data.get("output_spacing", "exact"),
+        sql_order=data.get("sql_order", "auto"),
+        sql_tie_columns=data.get("sql_tie_columns") or [],
+        sql_decimal_columns=data.get("sql_decimal_columns") or [],
     )
 
 
 def find_problem(lang: str, problem_id: str, content_dir: Optional[str] = None):
-    for t in load_language(lang, content_dir):
+    topics = load_language(lang, content_dir)
+    key = (content_dir or _DEFAULT_CONTENT, lang)
+    if topics is _cache.get(key) and key in _problem_index:
+        return _problem_index[key].get(problem_id, (None, None))
+    for t in topics:
         for p in t.problems:
             if p.id == problem_id:
                 return t, p

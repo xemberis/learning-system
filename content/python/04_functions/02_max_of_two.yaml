@@ -2,6 +2,7 @@ title: "两数中的较大者"
 topic: "04_functions"
 difficulty: 1
 tags: ["def", "if-else", "return"]
+output_spacing: numeric
 statement: |
   请定义一个 `max_of_two(a, b)` 函数，**返回** a 和 b 中较大的那个（如果相等返回任一）。
   从标准输入读两个空格分隔的整数，调用并输出结果。

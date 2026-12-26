@@ -48,7 +48,13 @@ def load_paths():
             "hours": d.get("estimated_hours"),
             "ms_ids": [m["id"] for m in ms],
             "ms_count": len(ms),
-            "refs": [(m["id"], t) for m in ms for t in (m.get("topics") or [])],
+            "refs": [
+                (m["id"], topic) for m in ms
+                for topic in dict.fromkeys(
+                    (m.get("topics") or [])
+                    + [pid.rsplit("/", 1)[0] for pid in (m.get("problem_ids") or [])]
+                )
+            ],
             "prereqs": [(m["id"], pr) for m in ms for pr in (m.get("prereqs") or [])],
         })
     return out

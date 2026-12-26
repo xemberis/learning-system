@@ -2,9 +2,10 @@ title: "用 print 找循环里的 bug"
 topic: "02_debug_read"
 difficulty: 3
 tags: ["debug", "print"]
+output_spacing: numeric
 statement: |
   代码本意是求 `[1, 2, 3, 4, 5]` 的和（应为 15），但有 bug。
-  请加一行 print 让它显示中间结果，**并修好**让最终输出 15。
+  请观察循环累加的中间结果并修复代码。调试时可在循环中打印中间值，提交时标准输出只保留最终结果。
 
   实际上你只需要把 `total = i` 改成 `total += i`。
 starter_code: |

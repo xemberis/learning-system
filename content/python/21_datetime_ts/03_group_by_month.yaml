@@ -2,6 +2,7 @@ title: "按月统计入职人数"
 topic: "21_datetime_ts"
 difficulty: 4
 tags: ["datetime", "groupby"]
+output_spacing: structured
 statement: |
   给定入职日期列表：
   ```python

@@ -2,6 +2,7 @@ title: "判断正数、负数还是零"
 topic: "02_conditionals"
 difficulty: 1
 tags: ["conditionals", "sign"]
+output_spacing: category
 statement: |
   读入一个整数，如果是正数输出 `positive`，
   负数输出 `negative`，零输出 `zero`。

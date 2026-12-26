@@ -22,8 +22,8 @@ starter_code: |
 
   # 画水平柱状图并保存
 rubric:
-  - "正确使用了 barh（水平柱状图）"
-  - "按人数排序了（sort_values）"
+  - "使用 barh 或等效方式绘制水平柱状图"
+  - "人数最多的部门在最上方，排序实现不限"
   - "设置了标题"
   - "保存了 output.png"
 reference_answer: |

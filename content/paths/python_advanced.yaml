@@ -37,11 +37,11 @@ milestones:
 
   - id: p4
     title: "统计建模与机器学习"
-    description: "scipy 检验、statsmodels 回归、sklearn 从入门到进阶 —— 从描述到建模"
+    description: "用 scipy 做检验，学习 sklearn 基础和 statsmodels 回归，再进阶到模型评估"
     topics:
       - "python/13_scipy_stats"
-      - "python/22_statsmodels"
       - "python/14_sklearn_intro"
+      - "python/22_statsmodels"
       - "python/23_sklearn_advanced"
     estimated_hours: 6
     prereqs: ["p3"]
@@ -49,10 +49,10 @@ milestones:
 
   - id: p5
     title: "真实数据与实验分析"
-    description: "端到端脏数据流程、A/B 与文本分析 —— 把前面所有技能串起来"
+    description: "先练习 A/B 与文本分析，再用真实数据完成端到端分析"
     topics:
-      - "python/24_real_world_data"
       - "python/15_ab_text"
+      - "python/24_real_world_data"
     estimated_hours: 3
     prereqs: ["p4"]
     graduation_project: "完成一次端到端分析：脏数据清洗 → 特征 → 模型/A-B 结论 → 可复现报告"

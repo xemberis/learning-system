@@ -5,9 +5,9 @@
 - `core/version.py:1` VERSION —— 唯一的真单源（:2 RELEASE_DATE 也只此一处）
 - `README.md` 首屏简介行 与 「当前能力亮点」标题行 —— 双写（两处副本）
 - `app.py:28` 侧栏 `v{APP_VERSION}` —— **这一处是推导的，不算副本**；
-  但同一行里的「5 门课程」是硬编码，`LANG_META` 现值也是 5 —— 第四处副本
+  但同一行里的「4 门课程」是硬编码，`LANG_META` 现值也是 5 —— 第四处副本
 
-门数副本最阴：新增第 6 门语言时 README 首屏简介行的语言名列表、app.py:28 的「5 门课程」
+门数副本最阴：新增第 6 门语言时 README 首屏简介行的语言名列表、app.py:28 的「4 门课程」
 都不会自动跟着变，且 `LANG_META` 与 README 语言名是**两条独立的人肉清单**。
 
 本桩把「副本数 == 实测值」与「推导处不含裸字面量」钉成机械断言：
@@ -221,12 +221,12 @@ def test_侧栏版本串由单源推导且不含裸字面量(monkeypatch):
 
 
 def test_侧栏课程门数与LANG_META一致(monkeypatch):
-    """「5 门课程」是硬编码副本：必须等于 len(LANG_META) == len(ALL_LANGS) == 5。"""
+    """「4 门课程」是硬编码副本：必须等于 len(LANG_META) == len(ALL_LANGS) == 4。"""
     html = _sidebar_brand_meta(monkeypatch)
     m = re.search(r"(\d+) 门课程", html)
     assert m, f"侧栏未渲染出「N 门课程」文案：{html}"
     n = int(m.group(1))
-    assert n == len(LANG_META_KEYS) == len(components.ALL_LANGS) == 5, \
+    assert n == len(LANG_META_KEYS) == len(components.ALL_LANGS) == 4, \
         f"侧栏门数 {n} 与 LANG_META {len(LANG_META_KEYS)} 脱节，加语言时漏改文案"
 
 
@@ -261,7 +261,7 @@ def test_README语言名列表与LANG_META逐项一致():
     """
     head = _readme_head_paragraph()
     names = _readme_lang_names()
-    assert names == ["Python", "SQL", "C++", "R", "Agent 开发"], names
+    assert names == ["Python", "SQL", "R", "Agent 开发"], names
     pos = [head.find(n) for n in names]
     assert all(p >= 0 for p in pos), f"README 首屏简介行缺语言名 {names} → {head}"
     assert pos == sorted(pos), f"README 首屏简介行语言顺序与 LANG_META 不一致：{list(zip(names, pos))}"

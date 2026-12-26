@@ -5,7 +5,7 @@ tags: ["sql", "having", "groupby", "real-data"]
 statement: |
   公司想表扬**平均敬业度 ≥ 4** 的部门。
 
-  请找出这些部门，输出部门名和它的平均分（保留 2 位小数），按部门名排序。
+  用未取整的平均分判断是否达标。输出部门名和它的平均分（保留 2 位小数），按部门名升序。
 
   提示：对"分组后的平均值"做筛选，要用 `HAVING`，不是 `WHERE`。
 setup_sql: |
@@ -32,6 +32,7 @@ starter_code: |
   FROM employees e JOIN surveys s ON e.emp_id = s.emp_id
 expected_rows:
   - ["Sales", 4.5]
+sql_decimal_columns: [1]
 hints:
   - "先和上一题一样 JOIN + GROUP BY e.department"
   - "用 HAVING AVG(s.engagement) >= 4 对分组结果筛选"

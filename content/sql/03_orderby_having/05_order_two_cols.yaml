@@ -11,7 +11,7 @@ starter_code: |
 
 setup_sql: |
   CREATE TABLE students (id INTEGER, name TEXT, score INTEGER);
-  INSERT INTO students VALUES (1,'Alice',92),(2,'Bob',90),(3,'Cathy',75),(4,'David',60),(5,'Eve',95),(6,'Frank',90);
+  INSERT INTO students VALUES (1,'Alice',92),(6,'Frank',90),(3,'Cathy',75),(4,'David',60),(5,'Eve',95),(2,'Bob',90);
 expected_rows:
   - [5, "Eve", 95]
   - [1, "Alice", 92]

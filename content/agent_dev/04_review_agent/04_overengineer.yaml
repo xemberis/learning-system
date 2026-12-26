@@ -2,6 +2,7 @@ title: "识别过度工程"
 topic: "04_review_agent"
 difficulty: 2
 tags: ["review", "simplification"]
+output_spacing: numeric
 statement: |
   下面是 agent 写的"加两个数"的代码：
   ```python

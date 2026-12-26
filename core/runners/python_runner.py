@@ -157,8 +157,11 @@ class PythonRunner(BaseRunner):
             datasets_src = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
                 os.path.abspath(__file__)))), "content", "datasets")
             if os.path.isdir(datasets_src):
-                shutil.copytree(datasets_src, os.path.join(tmpdir, "datasets"))
-                self._make_tree_readonly(os.path.join(tmpdir, "datasets"))
+                # 题库起始代码与历史草稿分别使用这两个相对路径。只复制数据集。
+                for relative in ("datasets", "content/datasets"):
+                    mounted = os.path.join(tmpdir, relative)
+                    shutil.copytree(datasets_src, mounted)
+                    self._make_tree_readonly(mounted)
 
             t0 = time.time()
             proc = subprocess.Popen(

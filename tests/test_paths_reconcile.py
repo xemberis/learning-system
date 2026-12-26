@@ -9,7 +9,7 @@
      「新增里程碑后继续维持不一致＝把遗留错误固化成新基线」。已把 header 修为 29
      并**删除旧白名单 KNOWN_HOURS_MISMATCH**：任何 path 失配即红。
   ② 同 path 专题重复引用——quick_stats 的 r/05_lm_anova、r/06_mixed_apa 各被两个里程碑
-     引用（_path_overall_progress 会重复计数致进度虚高），按已知清单钉桩；
+     引用（整条路径进度按课程和题号去重），按已知清单钉桩；
   ③ prereqs 完整性——所有 prereq 引用存在且无环（现状干净，必须保持为空）。
   ④ 里程碑时数为正数——header 与每个 milestone 的 estimated_hours 必须是正实数
      （允许 0.5 步长），否则零/负数/字符串会让 ① 的合计断言假绿。

@@ -2,6 +2,7 @@ title: "字符直方图"
 topic: "07_dicts_sets"
 difficulty: 3
 tags: ["dict", "count"]
+output_spacing: fields
 statement: |
   从标准输入读一行小写英文字符串（无空格、无符号），统计每个字符出现的次数，
   按**字符字典序**输出，每行格式 `字符 次数`。

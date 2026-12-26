@@ -1,0 +1,40 @@
+title: "消灭自证断言：让测试真正抓住折扣 Bug"
+topic: "18_vertical_slice_tdd"
+difficulty: 3
+tags: ["agent_dev", "tdd", "seam", "python"]
+statement: |
+  需求规定：VIP 用户享受 8 折（`price * 0.8`），非 VIP 原价。
+  Agent 写了一个测试 `test_discount`，却在断言里把被测函数自己再调了一遍（`assert got == simulated_calc()`）——典型的**自证断言（tautological test）**，无论实现怎么错它永远打印“测试通过”。
+
+  请修复 `test_discount(expected)`，使它把 `simulated_calc()` 返回的真实结果与来自独立规格的 `expected` 进行比较（允许 `1e-6` 浮点误差）。
+  输入为一行两个浮点数：`actual`（模拟被测函数返回值）和 `expected`（规格规定的独立期望值）。
+starter_code: |
+  def simulated_calc():
+      return actual
+
+  def test_discount(expected):
+      got = simulated_calc()
+      # 修复下面的自证断言，改用独立真值 expected 断言（误差 < 1e-6）
+      assert got == simulated_calc()
+
+  actual, expected = map(float, input().split())
+  try:
+      test_discount(expected)
+  except AssertionError:
+      print("测试失败")
+  else:
+      print("测试通过")
+expected_output: |
+  测试通过
+tests:
+  - stdin: "80.0 80.0"
+    expected_output: "测试通过"
+  - stdin: "100.0 80.0"
+    expected_output: "测试失败"
+  - stdin: "50.0 50.0"
+    expected_output: "测试通过"
+  - stdin: "40.0 50.0"
+    expected_output: "测试失败"
+hints:
+  - "断言的右侧必须是来自需求规格的独立期望值 expected，不能再调用被测函数。"
+  - "浮点数比较请用 abs(got - expected) < 1e-6。"

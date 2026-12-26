@@ -6,20 +6,16 @@ import streamlit as st
 
 logger = logging.getLogger(__name__)
 
-from core.loader import load_language
+from core.config import ai_disabled
+from ui.components import recommendation_details, recommendation_navigation
 from core.paths import load_all_paths
 from core.progress import ProgressDAO
-from core.recommend import recommend
-from ui.components import render_empty_state,  ALL_LANGS, LANG_META, hero, lang_card_html, metric_tile, navigate_to_problem, section_title, render_notice, render_info_notice, render_success_notice, render_error_notice
-
-
-@st.cache_data(ttl=300)  # 题库 5 分钟缓存——首次扫 5 个 lang 后续秒响应
-def _load_totals():
-    return {lang: sum(len(t.problems) for t in load_language(lang)) for lang in ALL_LANGS}
+from core.recommend import course_counts, current_course_ids as _load_course_ids, recommend
+from ui.components import render_empty_state, ALL_LANGS, LANG_META, hero, lang_card_html, metric_grid, metric_tile, navigate_to_problem, section_title, render_notice, render_info_notice, render_success_notice, render_error_notice
 
 
 def render_home():
-    hero("编程学习工作台", "继续上次进度，或选择一条清晰路径开始今天的学习")
+    hero("编程学习工作台", "先完成一道题，再回来看看今天的复习和进度。", kicker="START HERE / 今日工作台")
 
     dao = ProgressDAO()
     try:
@@ -66,27 +62,44 @@ def _render_security_notice(dao):
 
 def _render_home_body(dao):
     _render_security_notice(dao)
-    summary = dao.summary_by_lang()
-    totals = _load_totals()
+    history = dao.summary_by_lang()
+    courses = _load_course_ids()
+    current = course_counts(dao, courses, history)
 
-    grand_problems = sum(totals.values())
-    grand_solved = sum(summary.get(l, {}).get("solved", 0) for l in ALL_LANGS)
-    grand_wrong = sum(summary.get(l, {}).get("wrong", 0) for l in ALL_LANGS)
-    grand_attempted = sum(summary.get(l, {}).get("total", 0) for l in ALL_LANGS)
+    grand_problems = sum(map(len, courses.values()))
+    grand_solved = sum(row["solved"] for row in current.values())
+    grand_wrong = sum(row["wrong"] for row in current.values())
+    grand_attempted = sum(row["total"] for row in current.values())
+    historical_attempted = sum(row.get("total", 0) for row in history.values())
 
-    # h912-13：总览提到 hero/路径卡之前——1366×768 首屏先露数据，再行动区
-    section_title("总览")
-    m1, m2, m3, m4 = st.columns(4)
-    with m1:
-        st.markdown(metric_tile(grand_problems, "题库总题数"), unsafe_allow_html=True)
-    with m2:
-        st.markdown(metric_tile(grand_solved, "已通过"), unsafe_allow_html=True)
-    with m3:
-        st.markdown(metric_tile(grand_wrong, "错题待改"), unsafe_allow_html=True)
-    with m4:
-        st.markdown(metric_tile(grand_attempted, "已尝试"), unsafe_allow_html=True)
+    with st.container(border=True, key="pilot_home"):
+        details, action = st.columns([3, 1])
+        with details:
+            st.markdown("**AI 产品开发与质量验收**　·　第一批试学")
+            st.caption("API 与 JSON　/　重复提交验收　/　心理学评分量规　·　18 题全程离线")
+        with action:
+            if st.button("进入试学 →", key="pilot_start", type="primary", use_container_width=True):
+                st.session_state.selected_path_id = "ai_product"
+                st.session_state.pop("selected_milestone_id", None)
+                st.session_state.route = "path_detail"
+                st.rerun()
 
-    _render_next_action(dao, grand_solved)
+    section_title("今天学什么")
+    with st.container(key="home_today"):
+        _render_next_action(dao, historical_attempted, courses=courses, wrong_count=grand_wrong)
+
+    from core.config import is_public_deploy
+    if st.button("查找练习" if is_public_deploy() else "找题与草稿", key="home_catalog"):
+        st.session_state.route = "catalog"
+        st.rerun()
+
+    section_title("学习总览")
+    if historical_attempted > grand_attempted:
+        st.caption(f"总览只计当前题库。另有 {historical_attempted - grand_attempted} 道旧题的进度仍保存在本机。")
+    metric_grid(
+        metric_tile(grand_problems, "题库总题数"), metric_tile(grand_solved, "已通过"),
+        metric_tile(grand_wrong, "错题待改"), metric_tile(grand_attempted, "已尝试"),
+    )
     _render_path_cards()
 
     section_title("按语言练习")
@@ -95,15 +108,17 @@ def _render_home_body(dao):
         cols = st.columns(2)
         for j, lang in enumerate(chunk):
             with cols[j]:
-                stats = summary.get(lang, {})
+                stats = current[lang]
                 solved = stats.get("solved", 0)
                 wrong = stats.get("wrong", 0)
-                total = totals.get(lang, 0)
+                total = len(courses.get(lang, []))
                 attempted = stats.get("total", 0)
                 st.markdown(lang_card_html(lang, attempted, solved, wrong), unsafe_allow_html=True)
                 if total:
-                    pct = solved / total
-                    st.progress(pct, text=f"进度 {solved}/{total}")
+                    historical_solved = history.get(lang, {}).get("solved", 0)
+                    if historical_solved > solved:
+                        st.caption(f"历史累计通过 {historical_solved} 道，进度仅统计当前题库。")
+                    st.progress(solved / total, text=f"进度 {solved}/{total}")
                 else:
                     render_empty_state("该专题还没有题目", "换个专题，或用 AI 出题生成一组", compact=True)
                 if st.button(f"进入 {LANG_META[lang]['name']}", key=f"enter_{lang}", use_container_width=True):
@@ -112,16 +127,14 @@ def _render_home_body(dao):
                     navigate_to_problem(lang)
 
     section_title("错题与复习")
-    mistakes = dao.list_mistakes()
-    if mistakes:
-        render_notice(f"你还有 {len(mistakes)} 道错题等着复习。")
+    saved_wrong = sum(row.get("wrong", 0) for row in history.values())
+    if saved_wrong:
+        render_notice(f"错题本中有 {saved_wrong} 道错题，其中 {grand_wrong} 道在当前题库。")
     else:
         render_empty_state("还没有错题记录", "做题之后错题会自动收进错题本")
     if st.button("打开错题本 →", use_container_width=False):
         st.session_state.route = "mistakes"
         st.rerun()
-
-    _render_ai_pulse(dao)
 
 
 def _detect_pulse_event(dao, days_since_monthly: int) -> str:
@@ -130,16 +143,25 @@ def _detect_pulse_event(dao, days_since_monthly: int) -> str:
 
     # 事件 1：里程碑刚完成（今天有里程碑进度从 <100% 变为 100%）
     paths = load_all_paths()
+    status_snapshot = None
     for p in paths:
         for m in p.milestones:
+            if dao.get_meta_ts(f"milestone_done_{p.id}_{m.id}"):
+                continue
             from ui.pages.path import _get_milestone_problems
             problems = _get_milestone_problems(m)
-            progress = dao.milestone_progress(problems)
+            if status_snapshot is None and hasattr(dao, "all_problems_status"):
+                status_snapshot = dao.all_problems_status()
+            if status_snapshot is not None:
+                try:
+                    progress = dao.milestone_progress(problems, status=status_snapshot)
+                except TypeError:
+                    progress = dao.milestone_progress(problems)
+            else:
+                progress = dao.milestone_progress(problems)
             if progress["pct"] >= 1.0 and progress["total"] > 0:
-                last_ts = dao.get_meta_ts(f"milestone_done_{p.id}_{m.id}")
-                if not last_ts:
-                    dao.set_meta(f"milestone_done_{p.id}_{m.id}", "done")
-                    return f"🎉 恭喜完成里程碑「{m.title}」！趁这个节点看看 AI 领域有没有新工具值得学。"
+                dao.set_meta(f"milestone_done_{p.id}_{m.id}", "done")
+                return f"🎉 恭喜完成里程碑「{m.title}」！趁这个节点看看 AI 领域有没有新工具值得学。"
 
     # 事件 2：连续学习恢复（streak 从 0 变为 ≥ 1，且上次月度扫描已超 14 天）
     streak = dao.daily_streak()
@@ -147,11 +169,10 @@ def _detect_pulse_event(dao, days_since_monthly: int) -> str:
         return "👋 欢迎回来！休息期间 AI 领域可能有更新，建议顺手看一眼月度浅扫。"
 
     # 事件 3：错题全清
-    mistakes = dao.list_mistakes()
-    if not mistakes:
+    summary = dao.summary_by_lang()
+    if not any(row.get("wrong", 0) for row in summary.values()):
         cleared_ts = dao.get_meta_ts("all_mistakes_cleared")
         if not cleared_ts:
-            summary = dao.summary_by_lang()
             total_attempted = sum(s.get("total", 0) for s in summary.values())
             if total_attempted >= 10:
                 dao.set_meta("all_mistakes_cleared", "done")
@@ -264,9 +285,36 @@ def _render_ai_pulse(dao):
 """)
 
 
-def _render_next_action(dao, grand_solved: int):
+def _render_next_action(dao, grand_attempted: int, *, courses=None, wrong_count: int = 0):
     """Three-zone action center: 继续学习 / 今日复习 / 能力进展."""
-    if grand_solved == 0:
+    if courses is None:
+        courses = _load_course_ids()
+    keys = ((lang, pid) for lang, ids in courses.items() for pid in ids)
+    due_count = len(dao.current_due_dates(keys, exclude_wrong=True))
+    if grand_attempted == 0 and due_count == 0:
+        from core.config import is_public_deploy
+        from core.diagnostic import get_diagnostic_result
+        from ui.pages.diagnostic import SESSION_RESULT_KEY
+        result = st.session_state.get(SESSION_RESULT_KEY) if is_public_deploy() else get_diagnostic_result(dao)
+        if result:
+            rec = result["recommendation"]
+            with st.container(border=True):
+                st.markdown(f"### 从诊断结果继续学习\n上次答对 **{result['total_correct']}/{result['total_questions']}** 题。")
+                st.write(rec["message"])
+                start, review = st.columns(2)
+                with start:
+                    if st.button("进入推荐路径", key="home_diag_path", type="primary", use_container_width=True):
+                        st.session_state.selected_path_id = rec["path"]
+                        st.session_state.selected_milestone_id = rec["milestone"]
+                        st.session_state.route = "path_detail"
+                        st.rerun()
+                with review:
+                    if st.button("查看诊断与逐题解析", key="home_diag", use_container_width=True):
+                        st.session_state.route = "diagnostic"
+                        st.rerun()
+                if st.button("直接开始 Python", key="home_py"):
+                    navigate_to_problem("python")
+            return
         with st.container(border=True):
             st.markdown(
                 "### 开始学习\n"
@@ -282,36 +330,35 @@ def _render_next_action(dao, grand_solved: int):
                     navigate_to_problem("python")
         return
 
-    col_a, col_b, col_c = st.columns(3)
+    col_a, col_b, col_c = st.columns([1.4, 1, 1])
 
     # Zone 1: Continue learning
-    plan = recommend(n=1, dao=dao)
+    local_only = bool(st.session_state.get("pause_ai"))
+    plan = recommend(n=1, dao=dao, pause_ai=True) if local_only else recommend(n=1, dao=dao)
     with col_a:
         with st.container(border=True):
             if plan:
                 it = plan[0]
                 meta = LANG_META.get(it["lang"], {"icon": "·", "name": it["lang"]})
-                reason = it.get("reason", "推荐")
+                reason = recommendation_details(it)
                 st.markdown(
                     f"### 继续学习\n"
                     f"**{meta['icon']} {it['title']}**\n\n"
                     f"难度 {it['difficulty']} · {reason}"
                 )
                 if st.button("立即开始 →", key="home_next_action", type="primary", use_container_width=True):
-                    navigate_to_problem(it["lang"], it["topic_slug"], it["problem_id"])
+                    navigate_to_problem(it["lang"], it["topic_slug"], it["problem_id"],
+                                        **recommendation_navigation(it))
+            elif local_only or ai_disabled():
+                st.markdown("### 继续学习\n目前没有可推荐的本地判题练习。开放题仍可在课程中查看和保存草稿。")
             else:
                 st.markdown("### 继续学习\n当前课程已全部完成。")
 
     # Zone 2: Today's review
-    due_reviews = dao.get_due_reviews(limit=5)
-    mistakes = dao.list_mistakes()
     with col_b:
         with st.container(border=True):
-            review_count = len(due_reviews) + len(mistakes)
-            st.markdown(f"### 今日复习\n**{review_count}** 题待复习")
-            if mistakes:
-                st.caption(f"错题 {len(mistakes)} · 到期 {len(due_reviews)}")
-            if review_count > 0:
+            st.markdown(f"### 今日复习\n**到期复习 {due_count} 道 · 错题 {wrong_count} 道**")
+            if due_count or wrong_count:
                 if st.button("去复习 →", key="home_review", use_container_width=True):
                     st.session_state.route = "mistakes"
                     st.rerun()
@@ -342,10 +389,11 @@ def _render_path_cards():
         return
 
     section_title("学习路径")
-    cols = st.columns(len(paths))
-    for i, p in enumerate(paths):
-        with cols[i]:
-            with st.container(border=True):
+    with st.container(key="home_paths"):
+        for i, p in enumerate(paths):
+            if i % 3 == 0:
+                cols = st.columns(min(3, len(paths)))
+            with cols[i % 3], st.container(border=True):
                 st.markdown(f"**{p.icon} {p.title}**")
                 st.caption(f"{p.subtitle} · 约 {p.estimated_hours} 小时")
                 if st.button("进入路径", key=f"home_path_{p.id}", use_container_width=True):

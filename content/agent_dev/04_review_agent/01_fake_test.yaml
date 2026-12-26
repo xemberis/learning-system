@@ -1,31 +1,44 @@
-title: "找假测试"
+title: "让测试真正抓住错误结果"
 topic: "04_review_agent"
 difficulty: 2
 tags: ["review", "test", "assert"]
 statement: |
-  下面这段 agent 写的测试代码里，有几个测试函数**没有 assert**（即假测试）？
+  需求规定，零分是合法分数，空成绩命中默认值，其余分数保持原样。
+  Agent 写好了实现和测试。用变体执行测试时，测试明明通过，返回值却可能不符合需求。
 
-  ```python
-  def test_add():
-      result = add(2, 3)
+  比较以下两种写法，并修正 `test_score`：
+  - 只调用函数并打印返回值。
+  - 断言结果等于它自己。
 
-  def test_sub():
-      r = sub(5, 3)
-      assert r == 2
-
-  def test_mul():
-      m = mul(4, 2)
-      print(m)
-  ```
-
-  没 assert 的：test_add（没断言）、test_mul（只 print）→ 共 2 个。
+  判题会分次提供一个模拟返回值和该用例的期望值。请用断言比较真实结果和独立写定的期望。
+  保留下面模拟测试结果的外层代码。它会将断言通过或失败转换成可检查的输出。
 starter_code: |
-  # 数有多少个 test 函数没有 assert
-  count = 0  # 改成正确数字
-  print(count)
+  def simulated_score():
+      return actual
+
+  def test_score(expected):
+      result = simulated_score()
+      # 改写为会针对错误结果失败的断言
+      assert result == result
+
+  actual, expected = map(int, input().split())
+  try:
+      test_score(expected)
+  except AssertionError:
+      print("测试失败")
+  else:
+      print("测试通过")
 expected_output: |
-  2
+  测试通过
+tests:
+  - stdin: "0 0"
+    expected_output: "测试通过"
+  - stdin: "10 0"
+    expected_output: "测试失败"
+  - stdin: "10 10"
+    expected_output: "测试通过"
+  - stdin: "0 10"
+    expected_output: "测试失败"
 hints:
-  - "test_sub 有 assert，是真测试"
-  - "test_add 啥也没断言；test_mul 只 print"
-  - "审 agent 测试的标准动作：grep 'def test_' 然后逐个看 assert"
+  - "打印结果仅供观察。调用成功仍可能返回错误值。"
+  - "检查断言两侧是否分别来自运行结果与需求规定的期望值。"

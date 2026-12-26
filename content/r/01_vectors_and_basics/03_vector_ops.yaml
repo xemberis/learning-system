@@ -5,7 +5,7 @@ tags: ["vectors", "operations", "indexing"]
 judge_mode: run
 statement: |
   创建向量 `v <- c(10, 20, 30, 40, 50)`，
-  输出第三个元素、后两个元素、以及所有元素的平方。
+  按顺序输出第三个元素、后两个元素、以及所有元素的平方，每项各占一行，同行内以空格分隔。
 
 expected_output: |
   [1] 30

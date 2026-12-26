@@ -2,8 +2,9 @@ title: "输出特征重要性排名"
 topic: "23_sklearn_advanced"
 difficulty: 4
 tags: ["sklearn", "feature-importance", "random-forest"]
+output_spacing: structured
 statement: |
-  用随机森林对 iris 数据集建模，输出 4 个特征的重要性排名（从高到低）。
+  用随机森林对 iris 数据集建模，输出 4 个特征的重要性排名（从高到低，先按原始重要性排序，再保留小数）。
   格式为每行一个：`特征名: 重要性(保留3位小数)`
 
   iris 的 4 个特征名为：sepal length, sepal width, petal length, petal width
@@ -19,10 +20,10 @@ starter_code: |
 
   # 训练并输出特征重要性（从高到低）
 expected_output: |
-  petal width: 0.458
-  petal length: 0.413
-  sepal length: 0.099
-  sepal width: 0.030
+  petal length: 0.436
+  petal width: 0.436
+  sepal length: 0.106
+  sepal width: 0.022
 hints:
   - "model.feature_importances_ 获取重要性数组"
   - "用 zip + sorted 按重要性降序排列"

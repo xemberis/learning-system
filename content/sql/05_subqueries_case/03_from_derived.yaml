@@ -6,7 +6,7 @@ statement: |
   先按班级算每班平均分，再从这些平均分里找最大值。请用 FROM 子查询的方式（先聚合得派生表，再 SELECT MAX）。
 
   A 班 [92,75,95] 平均 87.33; B 班 [87,60] 平均 73.5。最大平均分是 87.33（约）。
-  期望 expected_rows 是 [[87.33333333333333]]（SQLite 输出原值，不要 ROUND）。
+  返回一行一列，保留计算结果的完整精度，无需四舍五入。
 starter_code: |
   -- SELECT MAX(avg_s) FROM (SELECT class, AVG(score) AS avg_s FROM students GROUP BY class) t
 

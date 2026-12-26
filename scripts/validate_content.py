@@ -9,7 +9,7 @@
        全空、hints 缺失计 WARN（对齐 test_content_census.py 答案/hints 全量非空契约，
        仅提示不判退出码）；
      - 路径定义 schema（paths/ 域，按目录判）：顶层 title / milestones 缺失或 milestones
-       空、milestone 缺 id/title/topics/description 计 ERROR；顶层 subtitle/icon/
+       空、milestone 缺 id/title/description 或未选择 topics、problem_ids 计 ERROR；顶层 subtitle/icon/
        estimated_hours 缺失计 WARN（l1023-012 实测 6 件现值全数满足，零新增告警）。
      - 语义检测档（l1025-005，全 WARN）：expected_output（顶层＋tests 用例）占位文本
        黑名单（TODO/占位/placeholder/待补/FIXME/TBD/xxx 任意位置；「示例」限 ≤12 字
@@ -40,7 +40,7 @@ ANSWER_KEYS = ("expected_output", "expected_rows", "tests", "rubric")
 REQUIRED_KEYS = ("statement", "topic", "difficulty")
 PATHS_REQUIRED = ("title", "milestones")
 PATHS_WARN_KEYS = ("subtitle", "icon", "estimated_hours")
-MILESTONE_REQUIRED = ("id", "title", "topics", "description")
+MILESTONE_REQUIRED = ("id", "title", "description")
 
 # 语义检测档（l1025-005）：占位文本黑名单——硬标记任意位置命中即拦；
 # 「示例」仅短值（≤12 字）命中，避免误伤「输出示例：…」类长合法文本。
@@ -88,11 +88,33 @@ def _semantic_issues(data):
     return issues
 
 
-def _check_paths_data(data):
+def _check_path_selection(data, key, segment_count, context, content_root):
+    """校验路径选取的题目或专题格式，逐题核对显式题号。"""
+    if key not in data:
+        return []
+    refs = data[key]
+    if not isinstance(refs, list):
+        return [("error", f"{context} {key} 需为列表")]
+    issues = []
+    for ref in refs:
+        parts = ref.split("/") if isinstance(ref, str) else []
+        if len(parts) != segment_count or any(
+            not part or part in {".", ".."} or any(ch in part for ch in "/\\:*?[]\x00")
+            for part in parts
+        ):
+            issues.append(("error", f"{context} {key} 格式无效 {ref!r}"))
+        elif segment_count == 3:
+            target = os.path.join(content_root, *parts[:-1], parts[-1] + ".yaml")
+            if not os.path.isfile(target):
+                issues.append(("error", f"{context} {key} 引用的题目不存在 {ref}"))
+    return issues
+
+
+def _check_paths_data(data, content_root=CONTENT_DIR):
     """路径定义 schema 校验（l1023-012）：返回 [(severity, message), ...]。
 
     ERROR：顶层缺 title/milestones、milestones 空或非列表、milestone 缺
-    id/title/topics/description（topics 需非空列表）；
+    id/title/description、缺 topics 与 problem_ids，或显式题号引用无效；
     WARN：顶层缺 subtitle/icon/estimated_hours。
     """
     issues = []
@@ -104,15 +126,24 @@ def _check_paths_data(data):
     warn_top = [k for k in PATHS_WARN_KEYS if not data.get(k)]
     if warn_top:
         issues.append(("warn", f"缺 {','.join(warn_top)}"))
+    issues.extend(_check_path_selection(data, "optional_problem_ids", 3, "路径", content_root))
     milestones = data.get("milestones")
-    if isinstance(milestones, list) and milestones:
-        for idx, ms in enumerate(milestones, 1):
-            if not isinstance(ms, dict):
-                issues.append(("error", f"milestone#{idx} 非映射"))
-                continue
-            missing_ms = [k for k in MILESTONE_REQUIRED if not ms.get(k)]
-            if missing_ms:
-                issues.append(("error", f"milestone#{idx} 缺 {','.join(missing_ms)}"))
+    if not isinstance(milestones, list):
+        if "milestones" not in missing_top:
+            issues.append(("error", "milestones 需为非空列表"))
+        return issues
+    for idx, ms in enumerate(milestones, 1):
+        context = f"milestone#{idx}"
+        if not isinstance(ms, dict):
+            issues.append(("error", f"{context} 非映射"))
+            continue
+        missing_ms = [k for k in MILESTONE_REQUIRED if not ms.get(k)]
+        if not ms.get("topics") and not ms.get("problem_ids"):
+            missing_ms.append("topics 或 problem_ids")
+        if missing_ms:
+            issues.append(("error", f"{context} 缺 {','.join(missing_ms)}"))
+        issues.extend(_check_path_selection(ms, "topics", 2, context, content_root))
+        issues.extend(_check_path_selection(ms, "problem_ids", 3, context, content_root))
     return issues
 
 
@@ -150,7 +181,7 @@ def scan(domain_filter=None, content_dir=None):
 
         if domain == PATHS_DIRNAME:
             # l1023-012 双 schema：paths/ 按路径定义 schema 校验（不再跳过）
-            for severity, message in _check_paths_data(data):
+            for severity, message in _check_paths_data(data, content_root):
                 path_issues.append({"rel": rel, "severity": severity, "message": message})
             continue
 

@@ -1,7 +1,9 @@
-import hashlib
 import html
 import logging
+import sqlite3
 from datetime import date, timedelta
+from functools import partial
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -9,12 +11,16 @@ import streamlit as st
 logger = logging.getLogger(__name__)
 
 from core.achievements import check_achievements, get_all_earned, get_all_with_state, get_progress_summary, get_achievement
-from core.loader import find_problem
-from core.progress import ProgressDAO, format_local_ts
+from core.config import is_public_deploy
+from core.progress import ProgressDAO, daily_attempts_sql, format_local_ts
 from ui.components import render_empty_state, render_error_notice, render_info_notice, render_notice, render_success_notice
-from core.recommend import cross_recommend, recommend
+from core.recommend import course_counts, current_course_ids, cross_recommend, recommend
+from ui.components import recommendation_details, recommendation_navigation
 from core.report import CALIBER_NOTE, generate_report, report_to_html, report_to_markdown
-from ui.components import ALL_LANGS, LANG_META, hero, metric_tile, navigate_to_problem, section_title
+from ui.components import ALL_LANGS, LANG_META, code_highlight_lang, hero, metric_grid, metric_tile, navigate_to_problem, section_title
+
+# 本仓锁定的 Streamlit 1.59 支持点击后生成下载内容。旧安装保留缓存导出。
+_DEFER_DOWNLOAD = tuple(int(x) for x in st.__version__.split(".")[:2]) >= (1, 59)
 
 
 def _make_rec_id(surface: str, reason_code: str, lang: str, pid: str, rank: int) -> str:
@@ -110,7 +116,13 @@ def _lang_card_rows(langs, per_row: int = _CARDS_PER_ROW):
 
 
 def render_dashboard():
-    hero("学习面板", "用趋势与复习状态了解进展，决定下一步学什么")
+    hero("学习面板", "从提交趋势、复习情况和可导出的报告了解学习进展。", kicker="PROGRESS / 学习记录")
+    st.markdown(
+        '<nav class="section-nav" aria-label="学习面板目录">'
+        '<a href="#study-trends">提交趋势</a><a href="#study-review">复习情况</a>'
+        '<a href="#study-report">报告导出</a><a href="#study-data">学习数据</a></nav>',
+        unsafe_allow_html=True,
+    )
 
     dao = ProgressDAO()
     try:
@@ -124,9 +136,23 @@ def _render_dashboard_body(dao):
     _feedback = st.session_state.pop("_import_feedback", None)
     if _feedback:
         render_success_notice(_import_feedback_text(_feedback))
+        if _feedback.get("rubric_scores"):
+            st.caption(f"新增评分明细 {_feedback['rubric_scores']} 条。")
+        if _feedback.get("unlinked_attempts"):
+            render_info_notice(
+                f"有 {_feedback['unlinked_attempts']} 条评分或事件无法确认原作答，"
+                "内容已独立保留。旧档缺少作答编号或代码证据时，请对照原始导出文件手动核对。"
+            )
+        if _feedback.get("review_state_skipped"):
+            render_notice(
+                f"已跳过 {_feedback['review_state_skipped']} 条日期或间隔无效的复习记录。"
+                "请保留原始导出文件。"
+            )
 
     streak = dao.daily_streak()
-    summary = dao.summary_by_lang()
+    history = dao.summary_by_lang()
+    courses = current_course_ids()
+    summary = course_counts(dao, courses, history)
     total_attempts = dao.total_attempts()
     lang_counts = dao.lang_attempt_counts()
     daily = dao.attempts_by_day(days=14)
@@ -136,17 +162,17 @@ def _render_dashboard_body(dao):
     grand_wrong = sum(s.get("wrong", 0) for s in summary.values())
 
     section_title("总览")
-    c1, c2, c3, c4 = st.columns(4)
-    with c1:
-        st.markdown(_streak_html(streak), unsafe_allow_html=True)
-    with c2:
-        st.markdown(metric_tile(total_attempts, "累计提交次数"), unsafe_allow_html=True)
-    with c3:
-        st.markdown(metric_tile(grand_solved, "已通过题数"), unsafe_allow_html=True)
-    with c4:
-        st.markdown(metric_tile(grand_wrong, "错题待复习"), unsafe_allow_html=True)
+    history_total = sum(row.get("total", 0) for row in history.values())
+    current_total = sum(row["total"] for row in summary.values())
+    if history_total > current_total:
+        st.caption(f"通过和错题只计当前题库。另有 {history_total - current_total} 道旧题仍保留在历史记录中，"
+                   "提交次数和复习池包含旧题。")
+    metric_grid(
+        _streak_html(streak), metric_tile(total_attempts, "累计提交次数"),
+        metric_tile(grand_solved, "已通过题数"), metric_tile(grand_wrong, "错题待复习"),
+    )
 
-    section_title("最近 14 天提交趋势")
+    section_title("最近 14 天提交趋势", anchor="study-trends")
     if total_attempts == 0:
         render_empty_state("还没有任何提交记录", "先去做几道题，回来看看学习图")
     else:
@@ -170,15 +196,16 @@ def _render_dashboard_body(dao):
             with slots[offset + j]:
                 with st.container(border=True):
                     st.markdown(f"### {meta['icon']} {meta['name']}")
-                    st.metric("通过", s.get("solved", 0))
-                    st.caption(f"错题 {s.get('wrong', 0)} · 提交 {attempts} 次")
+                    st.metric("通过", f"{s.get('solved', 0)} / {len(courses[lang])}")
+                    st.caption(f"错题 {s.get('wrong', 0)} · 累计提交 {attempts} 次")
 
     _render_recommendation_funnel(dao)
     _render_review_health(dao)
     _render_rubric_trends(dao)
 
     section_title("今日推荐（优先错题，再做新题）")
-    plan = recommend(n=5, dao=dao)  # 复用当前连接，不再内部另开 DAO
+    local_only = bool(st.session_state.get("pause_ai"))
+    plan = recommend(n=5, dao=dao, pause_ai=True) if local_only else recommend(n=5, dao=dao)
     if not plan:
         render_info_notice("题库还没加载到推荐项；试着进入语言主页直接选题。")
     else:
@@ -260,6 +287,8 @@ def _render_dashboard_body(dao):
                         f"  <span style='color:#64748B;'>难度 {it['difficulty']} · {html.escape(it['topic_title'])}</span>",
                         unsafe_allow_html=True,
                     )
+                    if it.get("reason"):
+                        st.caption(recommendation_details(it))
                 with cols2[1]:
                     if st.button("去做 →", key=f"reco_{it['problem_id']}", type="primary", use_container_width=True):
                         # l927-29 写序裁决（方向＝档内 l922-102 遗留问题点名留的那个冲突点）：
@@ -283,13 +312,14 @@ def _render_dashboard_body(dao):
                                            })
                         except Exception:
                             logger.debug("dashboard: 推荐事件上报异常", exc_info=True)
-                        navigate_to_problem(it["lang"], it["topic_slug"], it["problem_id"])
+                        navigate_to_problem(it["lang"], it["topic_slug"], it["problem_id"],
+                                            **recommendation_navigation(it))
 
     _render_cross_recommend(dao)
     _render_achievements(dao)
     _render_heatmap(dao)
 
-    section_title("📄 学习报告导出")
+    section_title("📄 学习报告导出", anchor="study-report")
     # a-47/c-04：周报卡常驻口径提示（纯文案；p912-40 遗留——任务条数口径随阅读合并规则变更，跨期直比会失真）
     # l923-10：文案改引 core.report.CALIBER_NOTE 单源（与 .md/.html 导出注记同一常量），
     #          面板这一行的字面副本被消灭——两处各写一遍时改一处就漂移（l922-106 当初就是靠
@@ -343,108 +373,108 @@ def _render_dashboard_body(dao):
         with st.expander("预览报告", expanded=False):
             st.markdown(st.session_state["last_report_md"])
 
-    section_title("📦 学习数据")
+    section_title("📦 学习数据", anchor="study-data")
+    if is_public_deploy():
+        st.session_state.pop("_export_cache_json", None)
+        st.session_state.pop("_export_cache_key", None)
+        st.session_state.pop("_export_cache_db", None)
+        st.caption("公开部署模式下不提供本机进度导入和导出。")
+    else:
+        _render_learning_transfer(dao)
+
+    _render_recent_activity(recent)
+
+
+def _download_data(dao):
+    from core.data_portability import export_file_bytes, export_json
+    db_path = getattr(dao, "db_path", None)
+    if _DEFER_DOWNLOAD and isinstance(db_path, (str, Path)) and db_path and db_path != ":memory:":
+        st.session_state.pop("_export_cache_json", None)
+        st.session_state.pop("_export_cache_key", None)
+        st.session_state.pop("_export_cache_db", None)
+        # 只捕获已解析的数据库路径。页面结束后 DAO 会关闭，下载线程不能复用它。
+        return partial(export_file_bytes, Path(db_path).resolve())
+    # 旧版和内存库无法按需重开。缓存覆盖所有六表和库名，避免切库后复用旧数据。
+    key = "_".join(str(v) for v in dao.conn.execute(_EXPORT_KEY_SQL).fetchone())
+    if (st.session_state.get("_export_cache_key") != key
+            or st.session_state.get("_export_cache_db") != db_path
+            or "_export_cache_json" not in st.session_state):
+        st.session_state["_export_cache_json"] = export_json(dao)
+        st.session_state["_export_cache_key"] = key
+        st.session_state["_export_cache_db"] = db_path
+    return st.session_state["_export_cache_json"]
+
+
+def _render_learning_transfer(dao):
     exp_col, imp_col = st.columns([1, 2])
     with exp_col:
-        from core.data_portability import export_json
-        # 导出全库 JSON 有成本：按「六张表各自行数」做渲染内缓存，数据没变化时复用上次序列化结果。
-        # 键必须覆盖 export_all 导出的每一张表：只数 attempts/learning_events 时，
-        # 一个只带 problems_status/review_state 的导入包不改这两个计数，
-        # rerun 后立刻导出会拿到合并前的旧快照（l922-104 复现）。
-        # l930-12（l927-55/l922-104 遗留 2 收口）：指纹从行数级升级为「行数＋MAX(时戳)」组合——
-        # 每张导出面表两组件（COUNT＋该表时戳列的 MAX），「只改值不加行」的写入
-        # （如 INSERT OR REPLACE 同键覆盖、直接 UPDATE）只要走生产写端（时戳列刷新）就会被抓。
-        # 键组件数＝2×导出面表数（test_export_cache_hit_path 的守卫已同步 2×N 口径）。
-        # 已知盲区（如实登记）：绕过写端直接 UPDATE 且不刷时戳列的写入仍不可见——
-        # 那属「绕过生产写端」的同一信任前提，彻底解法是 DAO 侧统一作废（备选案，未采）。
-        # l1002-64：12 组件改由 _EXPORT_KEY_SQL 单条子查询一次取回（原 12 次往返）。
-        _exp_key = "_".join(str(v) for v in dao.conn.execute(_EXPORT_KEY_SQL).fetchone())
-        if st.session_state.get("_export_cache_key") != _exp_key:
-            st.session_state["_export_cache_json"] = export_json(dao)
-            st.session_state["_export_cache_key"] = _exp_key
+        data = _download_data(dao)
         st.download_button(
             "⬇️ 导出全部学习数据 (.json)",
-            data=st.session_state["_export_cache_json"],
+            data=data,
             file_name=f"learning_data_{date.today().isoformat()}.json",
             mime="application/json",
             use_container_width=True,
             help="包含答题记录、错题、复习状态、成就与事件——可导入到另一台机器",
+            **({"on_click": "ignore"} if callable(data) else {}),
         )
     with imp_col:
-        with st.expander("📥 导入学习数据（换机器迁移）", expanded=False):
-            st.caption("导入会**合并**进当前数据：状态/复习按题覆盖，答题记录追加。建议先做一次备份。")
+        # 上传触发整页重绘，保留展开态，避免确认按钮或失败提示被收回折叠区。
+        with st.expander("📥 导入学习数据（换机器迁移）",
+                         expanded=st.session_state.get("data_import_uploader") is not None):
+            st.caption("同一份数据只导入一次。新版文件只补缺少的作答、评分和事件。"
+                       "旧版文件缺少记录标识，多份文件有重叠时请只选最新完整的一份。"
+                       "状态和复习按较新时间合并，草稿保留在本机。导入前可先导出备份。")
             uploaded = st.file_uploader("选择之前导出的 .json 文件", type=["json"],
                                         key="data_import_uploader")
-            if uploaded is not None:
-                if st.button("确认导入", type="primary", key="data_import_confirm"):
-                    from core.data_portability import import_json
-                    try:
-                        blob = uploaded.getvalue()
-                        raw = blob.decode("utf-8")
-                        # l923-09 防重（同一份字节在一次会话里只真正合并一次）：
-                        # 导入成功后 file_uploader 的控件态由 key 持久化，那个文件仍在原处，
-                        # 「确认导入」还能再按一次；而 attempts / learning_events / rubric_scores
-                        # 是只追加表（import_all 对它们不去重，见 test_data_portability.py:46 的
-                        # by-design 断言），第二下会把同一批数据原样翻倍（l922-105 遗留问题）。
-                        # ⚠️ 「清 uploader 相关键」在 streamlit 里的行为（l927-31 实测口径，
-                        #    结论绑 streamlit 1.58.0；requirements 允许 >=1.32,<2，换版本需重跑
-                        #    probe_uploader.py＋probe_stalekey.py）：**赋值**会抛（守卫只挂
-                        #    __setitem__）；pop 不抛但**前端可能仍回送文件**；换 key 的陈旧
-                        #    user-key 会**短驻留约 2 帧**后被 stale-widget 回收，实测稳态 ≈2 个、
-                        #    **非无界**（l923-09 时"无界增长"的推断被实测否证）。
-                        #    故这里按内容指纹收口，副作用面最小且不依赖上述任何一条。
-                        fp = hashlib.sha256(blob).hexdigest()
-                        if st.session_state.get("_import_consumed_fp") == fp:
+            if uploaded is not None and hasattr(uploaded, "getvalue"):
+                from core.data_portability import import_archive_once, read_archive
+                try:
+                    data = read_archive(uploaded.getvalue().decode("utf-8-sig"))
+                    st.caption(f"文件内有 {len(data['attempts'])} 条作答、{len(data['review_state'])} 条复习记录、"
+                               f"{len(data['rubric_scores'])} 条评分和 {len(data['learning_events'])} 条事件。")
+                    if st.button("确认导入", type="primary", key="data_import_confirm"):
+                        stats = import_archive_once(dao, data)
+                        if stats is None:
                             render_notice(
-                                "这份文件本次会话已经导入过了，**已跳过重复导入**："
-                                "答题记录、学习事件与评分明细是只追加表，再确认一次会把它们原样翻倍。"
-                                "确需重导请重新导出一份内容不同的文件（或换一台机器操作）。",
+                                "这个进度库已导入过相同内容，**已跳过重复导入**。"
+                                "当前的答题记录、学习事件和评分明细都没有变动。",
                             )
                         else:
-                            stats = import_json(dao, raw)
-                            st.session_state["_import_consumed_fp"] = fp
-                            # 当场 st.success 会被紧接着的 st.rerun() 整帧丢掉，用户只看到页面闪回
-                            # 上传态、五项统计一个字都不露（l922-105）：写进 session_state，
-                            # 由下一次渲染首行回显一次。
                             st.session_state["_import_feedback"] = stats
-                            dao._clear_memo()
-                            # 合并式导入会覆盖同键旧值而**不改任何表的行数**，上面的行数键抓不到这种情形：
-                            # 显式作废缓存，rerun 后那次渲染必然重新序列化（l922-104）。
                             st.session_state["_export_cache_key"] = None
                             st.rerun()
-                    except Exception as exc:
-                        render_error_notice(
-                            "导入失败",
-                            reason=f"{exc}",
-                            next_action="当前数据未受影响，可修正文件后重试导入",
-                        )
+                except Exception as exc:
+                    render_error_notice(
+                        "导入失败",
+                        reason=f"{exc}",
+                        next_action="当前数据未受影响，可修正文件后重试导入",
+                    )
 
+
+def _render_recent_activity(recent):
     section_title("最近活动")
     if not recent:
         render_empty_state("还没有提交记录", "做完第一道题后这里开始统计", compact=True)
     else:
-        # 一次性建 (lang, pid) -> title 字典，避免每行都跑 find_problem 全表扫描
-        from core.loader import load_language
-        title_map = {}
-        for lang in {r["lang"] for r in recent}:
-            for t in load_language(lang):
-                for p in t.problems:
-                    title_map[(lang, p.id)] = p.title
+        targets = _activity_targets(recent)
         for r in recent:
             meta = LANG_META.get(r["lang"], {"name": r["lang"], "icon": "·"})
             badge = "✅" if r["passed"] else "❌"
-            title = title_map.get((r["lang"], r["problem_id"]), r["problem_id"])
+            _, problem = targets.get((r["lang"], r["problem_id"]), (None, None))
+            title = problem.title if problem else r["problem_id"]
             st.markdown(
                 f'<div style="padding:8px 12px;border-bottom:1px solid #E2E8F0;display:flex;justify-content:space-between;">'
-                f'<span>{badge} {meta["icon"]} {meta["name"]} · {html.escape(title)}</span>'
-                f'<span style="color:#64748B;font-size:12px;">{format_local_ts(r["ts"])}</span></div>',
+                f'<span style="overflow-wrap:anywhere">{badge} {meta["icon"]} {html.escape(meta["name"])} · {html.escape(title)}</span>'
+                f'<span style="color:#64748B;font-size:12px;">{html.escape(format_local_ts(r["ts"]))}</span></div>',
                 unsafe_allow_html=True,
             )
 
 
 def _render_cross_recommend(dao):
     """跨路径推荐区：完成某里程碑后，推荐其他路径的互补内容。"""
-    cross = cross_recommend(n=3, dao=dao)  # 复用当前连接
+    local_only = bool(st.session_state.get("pause_ai"))
+    cross = cross_recommend(n=3, dao=dao, pause_ai=True) if local_only else cross_recommend(n=3, dao=dao)
     if not cross:
         return
 
@@ -585,11 +615,7 @@ def _render_achievements(dao):
 
 # l1002-65（l922-110 遗留同源化）：热力图 SQL 单源——tests/test_heatmap.py 引用同一常量，
 # 本侧改口径（localtime/91 天）时测试编译即知，杜绝"测试测自己那份拷贝"的假绿。
-HEATMAP_SQL = (
-    "SELECT DATE(ts, 'localtime') AS d, COUNT(*) AS n, SUM(passed) AS p "
-    "FROM attempts WHERE ts >= datetime('now', '-91 days') "
-    "GROUP BY d ORDER BY d"
-)
+HEATMAP_SQL = daily_attempts_sql(91)
 
 
 def _render_heatmap(dao):
@@ -598,7 +624,7 @@ def _render_heatmap(dao):
 
     rows = dao.conn.execute(HEATMAP_SQL).fetchall()
     if not rows:
-        render_empty_state("还没有提交记录", "开始做题后这里会展示热力图")
+        render_empty_state("近 13 周没有提交记录", "完成练习后可以在这里按日期回看")
         return
 
     activity = {r[0]: {"attempts": r[1], "passed": r[2] or 0} for r in rows}
@@ -646,6 +672,79 @@ def _render_heatmap(dao):
         + '</div>' + legend,
         unsafe_allow_html=True,
     )
+    if activity and not is_public_deploy():
+        try:
+            _render_day_review(dao, activity)
+        except sqlite3.Error:
+            logger.warning("day review unavailable", exc_info=True)
+            render_notice("暂时无法读取这天的提交，请稍后再试。")
+
+
+def _activity_targets(rows):
+    """一页内每门课程只校验一次资源签名，旧存档的未知课程跳过。"""
+    from core.loader import load_language
+    return {(lang, p.id): (topic, p) for lang in {row["lang"] for row in rows} & set(LANG_META)
+            for topic in load_language(lang) for p in topic.problems}
+
+
+def _render_day_review(dao, activity):
+    """只在选中日期后拉取一页提交，选中版本才读取代码。"""
+    day_labels = {day: f"{day} · {row['attempts']} 次提交 · {row['passed']} 次通过"
+                  for day, row in reversed(activity.items())}
+    day = st.selectbox("按日期回看提交", list(day_labels), format_func=day_labels.get,
+                       index=None, placeholder="选择有练习记录的日期", key="activity_day")
+    if day not in activity:
+        return
+    choices = {"全部": None, "未通过": False, "通过": True}
+    choice = st.radio("提交结果", list(choices), horizontal=True, key="activity_outcome")
+    passed = choices[choice]
+    counts = activity[day]
+    total = counts["attempts"]
+    if passed is not None:
+        total = counts["passed"] if passed else total - counts["passed"]
+    if not total:
+        st.caption("这天没有符合条件的提交。")
+        return
+    size = 20
+    pages = (total + size - 1) // size
+    page = 1
+    if pages > 1:
+        page = st.number_input(f"页码（共 {pages} 页）", min_value=1, max_value=pages,
+                               step=1, key=f"activity_page_{day}_{choice}")
+    rows = dao.attempts_on_day(day, passed=passed, limit=size, offset=(page - 1) * size)
+    if not rows:
+        st.caption("记录已变化，请重新选择日期。")
+        return
+    labels = {}
+    targets = _activity_targets(rows)
+    for row in rows:
+        lang, pid = row["lang"], row["problem_id"]
+        _, problem = targets.get((lang, pid), (None, None))
+        title = problem.title if problem else pid
+        course = LANG_META.get(lang, {}).get("name", lang)
+        status = "通过" if row["passed"] else "未通过"
+        labels[row["id"]] = f"{format_local_ts(row['ts'])[11:]} · {status} · {course} · {title} · #{row['id']}"
+    selected = st.selectbox("选择当日提交", list(labels), format_func=labels.get,
+                            key=f"activity_attempt_{day}_{choice}_{page}")
+    row = next((item for item in rows if item["id"] == selected), None)
+    if not row:
+        return
+    lang, pid = row["lang"], row["problem_id"]
+    topic, problem = targets.get((lang, pid), (None, None))
+    if st.toggle("查看提交内容和反馈", key=f"activity_preview_{selected}"):
+        detail = dao.problem_attempt(lang, pid, selected)
+        if detail is None:
+            st.caption("这条提交已不存在。")
+        else:
+            st.code(detail["code"], language=code_highlight_lang(lang), wrap_lines=True)
+            if detail["feedback"]:
+                st.code(detail["feedback"], language="text", wrap_lines=True)
+    if problem and topic:
+        if st.button("回到这道题", key=f"activity_open_{selected}",
+                     help="保留现有编辑内容，可在练习页对比历史版本。"):
+            navigate_to_problem(lang, topic.slug, pid)
+    else:
+        st.caption("当前课程未收录这道题，仍可回看提交。")
 
 
 def _render_recommendation_funnel(dao):
@@ -691,8 +790,9 @@ def _render_recommendation_funnel(dao):
 
 def _render_review_health(dao):
     """复习健康度 v2：逾期分桶、高风险题、平均间隔。"""
-    section_title("💊 复习健康度")
+    section_title("💊 复习健康度", anchor="study-review")
     stats = dao.review_health_stats()
+    risk_count = stats.get("high_risk_count", len(stats["high_risk"]))
     if stats["total_pool"] == 0:
         render_empty_state("还没有进入复习循环的题目", "做对题后会自动加入间隔复习", compact=True)
         return
@@ -708,19 +808,26 @@ def _render_review_health(dao):
         color = "🟢" if stats["total_due"] == 0 else ("🟡" if stats["total_due"] < 5 else "🔴")
         st.metric(f"{color} 到期待复习", stats["total_due"])
     with c3:
-        st.metric("高风险题", len(stats["high_risk"]))
+        st.metric("高风险题", risk_count)
     with c4:
         st.metric("平均间隔", f"{avg_interval:.0f} 天")
 
     if stats["total_due"] > 0:
         b = stats["buckets"]
-        st.markdown(
-            f"逾期分桶：**1-3天** {b['1_3']} · **4-7天** {b['4_7']} · **>7天** {b['7_plus']}"
-        )
-        st.caption(f"有 {stats['total_due']} 道题已到期待复习，去「错题本 → 到期复习」页面集中练习。")
+        if stats.get("due_today"):
+            st.markdown(f"**今天到期** {stats['due_today']} 道")
+        if sum(b.values()):
+            st.markdown(
+                f"逾期分桶：**1-3天** {b['1_3']} · **4-7天** {b['4_7']} · **>7天** {b['7_plus']}"
+            )
+        wrong_due = stats.get("wrong_due", 0)
+        st.caption(f"有 {stats['total_due']} 道题已到期待复习。"
+                   f"「到期复习」有 {stats['total_due'] - wrong_due} 道，「错题重做」有 {wrong_due} 道。")
 
     if stats["high_risk"]:
-        with st.expander(f"⚠️ 高风险题（上次失败且逾期，共 {len(stats['high_risk'])} 题）"):
+        with st.expander(f"⚠️ 上次失败且逾期，共 {risk_count} 题"):
+            if risk_count > len(stats["high_risk"]):
+                st.caption(f"这里列出逾期最久的 {len(stats['high_risk'])} 题。")
             for hr in stats["high_risk"]:
                 st.markdown(f"- `{hr['problem_id']}` — 逾期 {hr['overdue_days']} 天")
 

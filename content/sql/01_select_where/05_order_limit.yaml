@@ -4,6 +4,7 @@ difficulty: 2
 tags: ["order_by", "limit"]
 statement: |
   查询 `students` 表按 `score` 降序排列，取前 3 行，返回 `name` 和 `score`。
+  本题的成绩互不相同。
 starter_code: |
   -- SELECT name, score FROM students ORDER BY score DESC LIMIT 3;
 setup_sql: |

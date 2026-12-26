@@ -2,6 +2,7 @@ title: "读 csv 求总分"
 topic: "12_io_excel"
 difficulty: 2
 tags: ["csv", "sum"]
+output_spacing: numeric
 statement: |
   先把数据写到 `s.csv`，再读出来输出 score 列的**总和**（5 个数：85+92+78+88+95=438）。
 starter_code: |

@@ -2,6 +2,7 @@ title: "拆大函数"
 topic: "05_modular_config"
 difficulty: 3
 tags: ["refactor", "functions"]
+output_spacing: numeric
 statement: |
   下面的函数干了 3 件事（读+处理+输出）。请拆成 `read_data()`、`compute_avg()`、`show()` 三个函数，
   让结果还能输出 30。

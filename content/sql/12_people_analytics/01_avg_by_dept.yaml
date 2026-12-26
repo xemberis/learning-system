@@ -4,7 +4,7 @@ difficulty: 3
 tags: ["sql", "join", "groupby", "real-data"]
 statement: |
   把 **employees** 和 **surveys** 两张表连起来，算出**每个部门的平均敬业度**，
-  保留 **2 位小数**，按部门名排序。
+  保留 **2 位小数**，按部门名升序。
 
   输出两列：部门、平均分。
 setup_sql: |
@@ -33,6 +33,7 @@ expected_rows:
   - ["Engineering", 2.33]
   - ["HR", 3.5]
   - ["Sales", 4.5]
+sql_decimal_columns: [1]
 hints:
   - "JOIN 把两表按 emp_id 连起来：FROM employees e JOIN surveys s ON e.emp_id = s.emp_id"
   - "ROUND(AVG(s.engagement), 2) 算平均并保留 2 位小数"

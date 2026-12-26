@@ -1,18 +1,12 @@
-"""热力图 13 周×7=91 日格 vs SQL 窗口口径钉桩（l922-110）。
-
-背景：网格渲染 13 周共 91 个日格（offset 0..90），旧 SQL 窗口
-`datetime('now', '-90 days')` 的边界 = 最老一日格当天的**当前时刻**，
-当日 00:00 至此刻之间的作答被系统性漏计。收口选择：窗口改 '-91 days'
-对齐 13 周整格，标题/README 同句改「13 周」。本档钉住三件事：
-①格数数学（13×7=91）；②源码窗口与格数一致；③口径文案同句防再漂。
-"""
+"""热力图 13 周×7=91 个本地日格。直接验证面板使用的 SQL 和首尾边界。"""
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from core.progress import ProgressDAO
+from ui.pages.dashboard import HEATMAP_SQL
 
 ROOT = Path(__file__).resolve().parent.parent
 DASHBOARD = ROOT / "ui" / "pages" / "dashboard.py"
@@ -40,25 +34,22 @@ class TestGridWindowAlignment:
         assert "range(12, -1, -1)" in src, "网格不再是 13 周，窗口常量若同步变化请一并复核本测试"
         assert "for dow in range(7)" in src
 
-    def test_sql_window_covers_full_oldest_cell(self):
-        """窗口必须是 -91 days：-90 days 的边界落在最老日格当天中途，欠计数。
-
-        l1028-05 翻钉：HEATMAP_SQL 已从 _render_heatmap 函数体上提为模块常量
-        （dashboard.py:588-592），扫描面从函数体扩到整文件——窗口语义钉不变。"""
-        src = DASHBOARD.read_text(encoding="utf-8")
-        assert "datetime('now', '-91 days')" in src
-        assert "'-90 days'" not in src, "旧窗口残留：热力图最老一格会回到系统性欠计数"
+    def test_sql_window_covers_full_oldest_cell(self, dao):
+        oldest = date.today() - timedelta(days=90)
+        before = datetime.combine(oldest, time.min)
+        for offset in (-1, 0, 86399):
+            ts = (before + timedelta(seconds=offset)).astimezone(timezone.utc).isoformat()
+            dao.conn.execute("INSERT INTO attempts(lang,problem_id,code,passed,ts) "
+                             "VALUES('sql','q','',1,?)", (ts,))
+        assert dao.conn.execute(HEATMAP_SQL).fetchall() == [(oldest.isoformat(), 2, 2)]
 
     def test_boundary_math_is_deterministic(self, dao):
-        """同基准（UTC，ts 存 CURRENT_TIMESTAMP）下的窗口性质：
-        -91 边界恒早于第 90 前的 UTC 日零点 → 最老一日格整日可计数；
-        两窗口恒差一天（julianday 差 == 1.0）。"""
-        row = dao.conn.execute(
-            "SELECT julianday(datetime('now','-90 days')) - julianday(datetime('now','-91 days')),"
-            " datetime('now','-91 days') < date('now','-90 days') || ' 00:00:00'"
-        ).fetchone()
-        assert abs(row[0] - 1.0) < 1e-9, f"两窗口之差应为整一日: {row}"
-        assert row[1] == 1, f"-91 边界未早于最老 UTC 日零点: {row}"
+        """明天的提交与不可解析记录不能让一个空的 91 格日历显示为有数据。"""
+        tomorrow = datetime.combine(date.today() + timedelta(days=1), time.min)
+        for ts in ("bad-ts", tomorrow.astimezone(timezone.utc).isoformat()):
+            dao.conn.execute("INSERT INTO attempts(lang,problem_id,code,passed,ts) "
+                             "VALUES('sql','q','',1,?)", (ts,))
+        assert dao.conn.execute(HEATMAP_SQL).fetchall() == []
 
     def test_oldest_cell_row_is_counted(self, dao):
         """功能面：最老一格凌晨 00:00:05 的作答必须出现在按日聚合里。"""
@@ -66,15 +57,10 @@ class TestGridWindowAlignment:
         dao.conn.execute(
             "INSERT INTO attempts (lang, problem_id, code, passed, ai_feedback, ts)"
             " VALUES ('python','p_bound','x',1,'',?)",
-            (f"{oldest} 00:00:05",),
+            (datetime.fromisoformat(f"{oldest} 00:00:05").astimezone(timezone.utc).isoformat(),),
         )
         dao.conn.commit()
-        sql = (
-            "SELECT DATE(ts, 'localtime') AS d, COUNT(*) AS n, SUM(passed) AS p "
-            "FROM attempts WHERE ts >= datetime('now', '-91 days') "
-            "GROUP BY d ORDER BY d"
-        )
-        rows = {r[0]: r[1] for r in dao.conn.execute(sql).fetchall()}
+        rows = {r[0]: r[1] for r in dao.conn.execute(HEATMAP_SQL).fetchall()}
         assert rows.get(oldest) == 1, f"最老日格未被计入: {rows}"
 
 

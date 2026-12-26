@@ -2,6 +2,7 @@ title: "各班平均分"
 topic: "10_pandas_filter_group"
 difficulty: 2
 tags: ["groupby", "mean"]
+output_spacing: structured
 statement: |
   按 `class` 分组算 score 平均值，按班级字母升序，每行 `班 平均分（保留 1 位小数）`。
 

@@ -2,6 +2,7 @@ title: "定义 Student 类"
 topic: "16_classes_oop"
 difficulty: 1
 tags: ["class", "init"]
+output_spacing: fields
 statement: |
   请定义 `Student` 类，含 `name` 和 `score` 两个属性。
   从输入读 `name score`（空格分隔），创建对象后输出 `<name> <score>`（空格分隔）。

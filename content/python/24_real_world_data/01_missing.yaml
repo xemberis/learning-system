@@ -2,6 +2,7 @@ title: "数一数有多少缺失值"
 topic: "24_real_world_data"
 difficulty: 2
 tags: ["pandas", "missing", "real-data"]
+output_spacing: numeric
 statement: |
   这份员工敬业度调查里，有人没填 **engagement（敬业度评分）**。
 

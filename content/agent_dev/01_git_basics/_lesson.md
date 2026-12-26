@@ -6,7 +6,7 @@ Agent 时代用工具开发个人项目，**最常发生的灾难**是：
 
 > Agent 改了一通，原来能跑的现在不行了，记不清改了啥，改回去找不回。
 
-Git 是你的"时光机"——任何时候 commit 一次就是一个还原点，agent 改坏了 `git checkout` 一秒回到能跑的状态。**这一条能力就值学费**。
+每次提交都提供一个可核对的版本。恢复前先判断哪些改动在工作区，哪些已暂存，哪些已经提交。
 
 ## 4 个救命命令（学会就够初期用）
 
@@ -21,10 +21,8 @@ git commit -m "描述这次改了啥"
 # 3. 看历史（找还原点）
 git log --oneline
 
-# 4. 退到某个还原点（不丢未提交的工作）
-git checkout <commit-hash> -- .
-# 或者完全回到那个状态
-git reset --hard <commit-hash>
+# 4. 从暂存区恢复某个已跟踪文件的工作区内容
+git restore -- score.py
 ```
 
 ## 工作流：让 Agent 改代码前的 SOP
@@ -39,7 +37,11 @@ git commit -m "before agent edits feature X"
 
 然后让 agent 改。改完测一下：
 - **成功**：`git add . && git commit -m "feat: X"` 留下还原点
-- **失败**：`git checkout .` 全部丢弃，回到 commit 那一刻
+- **失败**：用 `git status --short`、`git diff` 和 `git diff --staged` 找到影响范围。先保留需要的修改，再决定恢复哪些文件。
+
+`git restore -- score.py` 从暂存区恢复工作区内容，暂存内容保持原样。在此场景下，`git checkout -- score.py` 的效果相同。
+确认 `score.py` 的暂存及未暂存改动均可丢弃后，`git restore --source=HEAD --staged --worktree -- score.py` 可将两处都恢复到当前提交的版本。上述命令都只作用于指定文件，其他未跟踪文件保持原样。
+若错误改动已提交并共享，通常用 `git revert` 添加一个抵消改动的提交。
 
 ## 看变化：git diff
 
@@ -104,4 +106,4 @@ Agent 比你更会写好的 commit message——但你要让它**用 commit 而�
 
 ## 现在做练习
 
-5 道题：写出对应命令。这些题让你**用 Python 字符串 print 出 Git 命令**——熟悉命令的形状（实战靠回去自己跑）。
+5 道题，练习写出命令，判断恢复对工作区、暂存区和未跟踪文件的影响。实操时可另建临时仓库。

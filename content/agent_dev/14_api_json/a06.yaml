@@ -1,0 +1,46 @@
+title: "A06 · 让重试及时停止"
+topic: "14_api_json"
+difficulty: 3
+tags: ["本机试学","A06","代码实操"]
+judge_mode: "run"
+hints: ["成功优先判断，次数上限对两种重试都生效。"]
+statement: |
+  更新模拟评分客户端。输入一行 JSON，status 是状态码，retries 是已经重试的次数。
+  
+  - 200 输出 DONE。
+  - 429 或 503 且已重试不足 2 次，分别输出 WAIT 或 RETRY。
+  - 其他情况均输出 STOP。
+  
+  只输出决策，不执行网络请求。
+starter_code: |
+  import json
+  row = json.loads(input())
+  status, n = row["status"], row["retries"]
+  if status == 200:
+      print("DONE")
+  else:
+      print("RETRY")
+expected_output: "DONE"
+tests:
+  - stdin: "{\"status\":200,\"retries\":2}\n"
+    expected_output: "DONE"
+  - stdin: "{\"status\":429,\"retries\":0}\n"
+    expected_output: "WAIT"
+  - stdin: "{\"status\":503,\"retries\":1}\n"
+    expected_output: "RETRY"
+  - stdin: "{\"status\":400,\"retries\":0}\n"
+    expected_output: "STOP"
+  - stdin: "{\"status\":429,\"retries\":2}\n"
+    expected_output: "STOP"
+  - stdin: "{\"status\":503,\"retries\":3}\n"
+    expected_output: "STOP"
+reference_answer: |
+  import json
+  row = json.loads(input())
+  s, n = row["status"], row["retries"]
+  if s == 200:
+      print("DONE")
+  elif s in (429, 503) and n < 2:
+      print("WAIT" if s == 429 else "RETRY")
+  else:
+      print("STOP")

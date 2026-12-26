@@ -2,6 +2,7 @@ title: "数元音字母"
 topic: "06_strings"
 difficulty: 2
 tags: ["loop", "in"]
+output_spacing: numeric
 statement: |
   从标准输入读一行英文字符串，输出**元音字母**（a/e/i/o/u，不区分大小写）的个数。
 

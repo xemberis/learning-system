@@ -1,4 +1,5 @@
 import html
+from typing import NamedTuple
 import streamlit as st
 
 # streamlit_ace 的 import 链实测 ~0.5s：惰性加载，把成本挪到第一次
@@ -22,17 +23,34 @@ def _ensure_ace():
         _HAS_ACE = False
 
 
-# 5 个语言的元数据——所有 UI 都从这里取
+# 当前可练课程。下架课程的历史记录不从数据库移除。
 LANG_META = {
     "python":    {"name": "Python",    "icon": "🐍",  "tagline": "通用编程入门首选",                          "ace": "python"},
     "sql":       {"name": "SQL",       "icon": "🗃️", "tagline": "和数据库对话的语言",                        "ace": "sql"},
-    "cpp":       {"name": "C++",       "icon": "⚙️", "tagline": "高性能的编译型语言",                        "ace": "c_cpp"},
     "r":         {"name": "R",         "icon": "📊",  "tagline": "统计分析与数据可视化",                      "ace": "r"},
-    "agent_dev": {"name": "Agent 开发", "icon": "🤖", "tagline": "用 Claude Code 这类 agent 高效开发个人工具", "ace": "python"},
+    "agent_dev": {"name": "Agent 开发", "icon": "🤖", "tagline": "读懂代码、审查 AI 交付、评估评分质量", "ace": "python"},
 }
 
 # 单一真实来源——所有页面 import 这个，避免列表多处定义不一致
 ALL_LANGS = list(LANG_META.keys())
+
+
+def recommendation_details(item: dict) -> str:
+    """让首页与面板给出同一推荐理由。"""
+    reason = item.get("reason", "推荐")
+    if item.get("reason_code") == "review_due" and item.get("due_date"):
+        return f"{reason}（应复习日期 {item['due_date']}）"
+    return reason
+
+
+def recommendation_navigation(item: dict) -> dict:
+    """推荐的复习题沿用原来的复习队列，做完后可接着复习。"""
+    code = item.get("reason_code")
+    if code == "review_due":
+        return {"review_queue": "due"}
+    if code in {"wrong_retry", "path_blocking"}:
+        return {"review_queue": "wrong"}
+    return {}
 
 
 # 「某道题的最近评判结果」在 session_state 里的键前缀（l923-16）。
@@ -64,7 +82,48 @@ def drop_shown_judge_result() -> None:
         st.session_state.pop(judge_result_key(owner), None)
 
 
-def navigate_to_problem(lang: str, topic_slug: str | None = None, problem_id: str | None = None):
+REVIEW_TARGET_KEY = "review_target"
+RETURN_TARGET_KEY = "_practice_return_target"
+RETURN_DESTINATIONS = {"catalog": "找题结果", "diagnostic": "诊断解析", "path_detail": "当前学习路径"}
+
+
+class ReturnTarget(NamedTuple):
+    route: str
+    lang: str
+    problem_id: str
+    milestone_id: str | None = None
+
+
+def get_return_target() -> ReturnTarget | None:
+    value = st.session_state.get(RETURN_TARGET_KEY)
+    if isinstance(value, tuple) and len(value) in (3, 4) and value[0] in RETURN_DESTINATIONS:
+        return ReturnTarget(*value)
+    return None
+
+
+class ReviewTarget(NamedTuple):
+    queue: str
+    lang: str
+    problem_id: str
+    scope: str | None = None
+    lane: str | None = None
+    topic: str | None = None
+    query: str = ""
+
+
+def get_review_target() -> ReviewTarget | None:
+    target = st.session_state.get(REVIEW_TARGET_KEY)
+    if not isinstance(target, tuple) or len(target) not in (3, 5, 7) or target[0] not in ("due", "wrong", "mixed"):
+        return None
+    return ReviewTarget(*target)  # A live session may still have the older three fields.
+
+
+def navigate_to_problem(lang: str, topic_slug: str | None = None, problem_id: str | None = None,
+                        *, review_queue: str | None = None, previous_submission: str | None = None,
+                        review_scope: str | None = None, review_lane: str | None = None,
+                        review_topic: str | None = None, review_query: str = "",
+                        open_lesson: bool = False, return_to: str | None = None,
+                        milestone_id: str | None = None, in_callback: bool = False):
     """Unified navigation helper — all pages use this to jump to a problem.
 
     不带 topic_slug（如侧栏「按语言刷题」）时重置专题/题目索引：
@@ -72,6 +131,16 @@ def navigate_to_problem(lang: str, topic_slug: str | None = None, problem_id: st
     """
     st.session_state.route = "language"
     st.session_state.selected_lang = lang
+    if return_to in RETURN_DESTINATIONS and problem_id is not None:
+        st.session_state[RETURN_TARGET_KEY] = ReturnTarget(return_to, lang, problem_id, milestone_id)
+    else:
+        st.session_state.pop(RETURN_TARGET_KEY, None)
+    if review_queue in ("due", "wrong", "mixed") and problem_id is not None:
+        st.session_state[REVIEW_TARGET_KEY] = ReviewTarget(
+            review_queue, lang, problem_id, review_scope, review_lane, review_topic, review_query,
+        )
+    else:
+        st.session_state.pop(REVIEW_TARGET_KEY, None)
     if topic_slug is None:
         st.session_state.selected_topic_idx = 0
         st.session_state.selected_problem_idx = 0
@@ -86,8 +155,14 @@ def navigate_to_problem(lang: str, topic_slug: str | None = None, problem_id: st
         "topic_slug": topic_slug,
         "problem_id": problem_id,
     }
+    if previous_submission is not None:
+        st.session_state.selection["previous_submission"] = previous_submission
+    if open_lesson:
+        st.session_state.selection["open_lesson"] = True
     drop_shown_judge_result()
-    st.rerun()
+    # 按钮回调执行后框架会主动重跑，回调内再 rerun 会让两页的控件短暂混在一起。
+    if not in_callback:
+        st.rerun()
 
 
 def code_highlight_lang(lang: str) -> str:
@@ -101,7 +176,7 @@ def code_highlight_lang(lang: str) -> str:
     }.get(lang, "text")
 
 
-def code_editor(value: str, lang: str, key: str, height: int = 540) -> str:
+def code_editor(value: str, lang: str, key: str, height: int = 340) -> str:
     _ensure_ace()
     if _HAS_ACE:
         ace_lang = LANG_META.get(lang, {}).get("ace", "text")
@@ -112,21 +187,39 @@ def code_editor(value: str, lang: str, key: str, height: int = 540) -> str:
             keybinding="vscode",
             font_size=15,
             tab_size=4,
-            wrap=False,
+            # SQL 常整句输入。窄屏自动折行只改变显示，不修改提交文本。
+            wrap=lang == "sql",
             show_gutter=True,
             show_print_margin=False,
             auto_update=True,
-            min_lines=20,
-            max_lines=36,
+            min_lines=13,
+            max_lines=26,
             key=key,
         )
     return st.text_area("code", value=value, height=height, key=key, label_visibility="collapsed")
 
 
-def hero(title: str, subtitle: str = ""):
+_ACTIVE_DRAFT_EDITOR = "_active_draft_editor"
+
+
+def track_draft_editor(draft_key: str, widget_key: str) -> None:
+    st.session_state[_ACTIVE_DRAFT_EDITOR] = (draft_key, widget_key)
+
+
+def preserve_editor_draft() -> None:
+    """Save a server-received edit before navigation can rerun without the editor."""
+    binding = st.session_state.pop(_ACTIVE_DRAFT_EDITOR, None)
+    if binding is not None:
+        draft_key, widget_key = binding
+        value = st.session_state.get(widget_key)
+        if isinstance(value, str):
+            st.session_state[draft_key] = value
+
+
+def hero(title: str, subtitle: str = "", *, kicker: str = "CODE STUDIO / 学习工作台"):
     st.markdown(
-        f'<div class="hero" role="banner"><h1>{html.escape(title)}</h1>'
-        f'<p>{html.escape(subtitle)}</p></div>',
+        f'<header class="hero"><div class="hero-kicker">{html.escape(kicker)}</div><h1>{html.escape(title)}</h1>'
+        f'<p>{html.escape(subtitle)}</p></header>',
         unsafe_allow_html=True,
     )
 
@@ -143,7 +236,7 @@ def lang_card_html(lang: str, total: int, solved: int, wrong: int) -> str:
         f'<span>已通过 <b>{solved}</b></span>'
         f'<span>错题 <b>{wrong}</b></span>'
         f'<span>已尝试 <b>{total}</b></span>'
-        f'<span>完成率 <b>{pct}%</b></span>'
+        f'<span>已尝试题通过率 <b>{pct}%</b></span>'
         f'</div></div>'
     )
 
@@ -155,8 +248,17 @@ def metric_tile(num, lbl: str) -> str:
     )
 
 
-def section_title(text: str):
-    st.markdown(f'<div class="section-title">{html.escape(text)}</div>', unsafe_allow_html=True)
+def section_title(text: str, *, anchor: str | None = None):
+    if anchor:
+        # The Markdown renderer replaces IDs on headings; plain HTML preserves link targets.
+        st.html(f'<h2 class="section-title" id="{html.escape(anchor, quote=True)}">{html.escape(text)}</h2>')
+    else:
+        st.markdown(f'<h2 class="section-title">{html.escape(text)}</h2>', unsafe_allow_html=True)
+
+
+def metric_grid(*tiles: str) -> None:
+    """Static metrics share one responsive track, not nested Streamlit columns."""
+    st.markdown(f'<div class="metric-grid">{"".join(tiles)}</div>', unsafe_allow_html=True)
 
 
 def lesson_box(md: str):
@@ -165,7 +267,14 @@ def lesson_box(md: str):
         st.markdown(md)
 
 
-def verdict_banner(passed: bool, elapsed_ms: int = 0):
+def verdict_banner(passed: bool, elapsed_ms: int = 0, *, tip: str = ""):
+    if tip:
+        style, title = ("pass", "通过！") if passed else ("near", "还差一点，暂未通过。")
+        st.markdown(
+            f'<div class="verdict {style}"><div><b>{title}</b> {html.escape(tip)}</div></div>',
+            unsafe_allow_html=True,
+        )
+        return
     if passed:
         timing = f" 用时 {elapsed_ms} 毫秒。" if elapsed_ms > 0 else ""
         st.markdown(

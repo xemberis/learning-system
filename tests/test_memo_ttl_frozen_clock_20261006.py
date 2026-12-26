@@ -1,6 +1,6 @@
-"""_memoized TTL 3 秒陈旧窗口钉测试（l1004-11；7b25#3＋942f#5 同条）。
+"""进度缓存更新时间与跨连接回归测试。
 
-冻结 time.monotonic 三态：① TTL 内（<3s）返回旧快照；② 写操作清空 memo 立即新鲜；
+冻结 time.monotonic 三态：① 无写入时 TTL 内复用快照；② 同连接或其他连接写入立即新鲜；
 ③ TTL 过（>3s）重查 DB。三读函数（all_problems_status／list_mistakes／summary_by_lang）
 共用同一 _memoized 骨架，断言取其一（all_problems_status）＋骨架直测两态。
 独立测试件：自带 tmp 库，不并入他件夹具、不改生产码。
@@ -49,18 +49,37 @@ def _seed(dao, lang, pid, status):
     dao.mark_status(lang, pid, status)
 
 
-def test_within_ttl_returns_stale_snapshot_even_after_direct_db_write(dao, clock):
-    """TTL 内：绕过 DAO 直改 DB（模拟跨进程写入），三读仍返回旧快照＝陈旧窗口在案。"""
+def test_direct_db_write_invalidates_even_within_ttl(dao, clock):
+    """TTL 内绕过 DAO 直接写入后，三个入口都要看到刚保存的结果。"""
     _seed(dao, "python", "p1", "solved")
     first = dao.all_problems_status()
     assert first.get(("python", "p1")) == "solved"
     clock.advance(1.0)  # < 3s
+    assert dao.all_problems_status() is first
     with dao.conn:
         dao.conn.execute(
             "INSERT OR REPLACE INTO problems_status(lang, problem_id, status, last_attempt_ts) "
             "VALUES ('python','p1','wrong', CURRENT_TIMESTAMP)")
-    stale = dao.all_problems_status()
-    assert stale.get(("python", "p1")) == "solved", "TTL 内应返回旧快照（陈旧窗口实锤）"
+    assert dao.all_problems_status().get(("python", "p1")) == "wrong"
+
+
+def test_second_connection_and_rollback_do_not_leak_snapshots(dao, clock):
+    _seed(dao, "python", "p1", "solved")
+    assert dao.summary_by_lang()["python"]["solved"] == 1
+    assert dao.list_mistakes() == []
+    assert dao.all_problems_status()[("python", "p1")] == "solved"
+    other = ProgressDAO(dao.db_path)
+    try:
+        _seed(other, "python", "p1", "wrong")
+    finally:
+        other.close()
+    assert dao.all_problems_status()[("python", "p1")] == "wrong"
+    assert dao.summary_by_lang()["python"]["wrong"] == 1
+    assert len(dao.list_mistakes()) == 1
+    dao.conn.execute("UPDATE problems_status SET status='solved'")
+    assert dao.list_mistakes() == []
+    dao.conn.rollback()
+    assert len(dao.list_mistakes()) == 1
 
 
 def test_write_operation_clears_memo_immediately(dao, clock):
@@ -86,7 +105,7 @@ def test_after_ttl_expiry_rereads_database(dao, clock):
 
 
 def test_list_mistakes_and_summary_share_the_same_memo_skeleton(dao, clock):
-    """三读函数共用 _memoized 骨架：list_mistakes/summary_by_lang 同样 TTL 内复用旧快照。"""
+    """三读函数共用 _memoized 骨架，直接写入也应立即更新。"""
     _seed(dao, "python", "p1", "wrong")
     assert len(dao.list_mistakes()) == 1
     clock.advance(1.0)
@@ -100,6 +119,9 @@ def test_list_mistakes_and_summary_share_the_same_memo_skeleton(dao, clock):
         dao.conn.execute(
             "INSERT OR REPLACE INTO problems_status(lang, problem_id, status, last_attempt_ts) "
             "VALUES ('python','p2','solved', CURRENT_TIMESTAMP)")  # 直改不清 memo
-    assert len(dao.list_mistakes()) == 1, "TTL 内直改 DB 应读到旧快照（骨架共用实证）"
-    clock.advance(2.5)  # 累计 3.5s > TTL
-    assert dao.list_mistakes() == [], "TTL 过后重查：错题本应为空"
+    updated = dao.list_mistakes()
+    assert updated == []
+    assert dao.list_mistakes() is updated
+    clock.advance(3.5)
+    assert dao.list_mistakes() == []
+    assert dao.list_mistakes() is not updated

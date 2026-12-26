@@ -182,6 +182,25 @@ def test_backup_script_roundtrip(tmp_path, monkeypatch):
     assert Path(str(db) + ".bak").exists()
 
 
+def test_prune_protects_latest_submission_even_if_older_result_was_saved_later():
+    from contextlib import closing
+    from scripts.prune_old_data import _SELECT_CANDIDATES
+
+    with closing(ProgressDAO(":memory:")) as dao:
+        dao.conn.executemany(
+            "INSERT INTO attempts(lang, problem_id, code, passed, ts) VALUES('python','sample',?,1,?)",
+            [("latest", "2020-01-01 23:59:59.999"),
+             ("delayed", "2020-01-01 23:59:59.998"),
+             ("imported", "2020-01-02T07:59:59.997+08:00"),
+             ("unknown", "invalid")],
+        )
+        candidates = dao.conn.execute(
+            f"SELECT code FROM attempts WHERE id IN ({_SELECT_CANDIDATES}) ORDER BY id",
+            (1, "-365 days"),
+        ).fetchall()
+        assert candidates == [("delayed",), ("imported",)]
+
+
 def test_prune_old_data_dry_run_and_apply(tmp_path, monkeypatch):
     from scripts import prune_old_data
     db_path = tmp_path / "prune.db"
@@ -307,7 +326,7 @@ def test_system_metrics_cover_repository_shape():
     metrics = generate_system_report.generate_metrics()
     # 2026-09-05 夜间授权去重（05_fit_indices.yaml 与 14_sem_basics 内其他题重复）
     # 同步下调护栏：题库总数 400 -> 399。
-    assert metrics["total_problems"] >= 399
+    assert metrics["total_problems"] == 403
     assert metrics["total_topics"] > 50
     # l924-14 收口（2026-09-24）：此处原为 `>= 3` 松下界，钉成磁盘实值 6。
     # 为什么这行钉等值、上面两行留下界：total_problems/total_topics 是题库体量，
@@ -316,13 +335,13 @@ def test_system_metrics_cover_repository_shape():
     # tests/test_paths.py 的 test_all_paths_load（l923-12 同源收口）。
     # 复算：ls content/paths/*.yaml | wc -l  → 6；增删主线 yaml 时同步改这里
     # + tests/test_paths.py + README 路径条数（对账见 tests/test_readme_reconcile.py）。
-    assert metrics["paths"] == 6, (
-        f"paths 计数漂移（本桩钉 6，现值 {metrics['paths']}）"
+    assert metrics["paths"] == 7, (
+        f"paths 计数漂移（本桩钉 7，现值 {metrics['paths']}）"
         "—— 有意变更请同步改这里 + tests/test_paths.py + README")
     assert metrics["lessons"] > 50
     assert metrics["tests"] >= 1
     assert metrics["lines"]["core"] > 0
-    assert set(metrics["by_lang"]) == {"python", "sql", "cpp", "r", "agent_dev"}
+    assert set(metrics["by_lang"]) == {"python", "sql", "r", "agent_dev"}
 
 
 def test_system_report_checks_good_and_bad_files(tmp_path, capsys):
@@ -371,7 +390,6 @@ def test_count_tests_strict_and_fallback(monkeypatch, tmp_path):
 
 def test_health_check_output_and_public_mode(monkeypatch, capsys):
     monkeypatch.setattr(health_check, "LLM_SCRIPT", "Z:/missing/llm_call.py")
-    monkeypatch.setattr("core.runners.cpp_runner.CppRunner._resolve_compiler", lambda self: None)
     monkeypatch.setattr("core.runners.r_runner.RRunner._resolve_rscript", lambda self: None)
     monkeypatch.setattr("core.config.get_runner_security_mode", lambda: "public")
     monkeypatch.setattr("core.config.is_public_deploy", lambda: True)
@@ -379,6 +397,7 @@ def test_health_check_output_and_public_mode(monkeypatch, capsys):
     assert health_check.main([]) == 0
     output = capsys.readouterr().out
     assert "learning-system health check" in output
+    assert "Rscript (for R)" in output and "g++" not in output
     assert "missing: Z:/missing/llm_call.py" in output
     assert "PUBLIC - code execution DISABLED" in output
 
@@ -387,7 +406,6 @@ def test_health_check_fails_on_core_dependency_missing(monkeypatch, capsys):
     """核心依赖（python/sqlite3/streamlit/pyyaml）缺失时退出码应为 1，可作门禁。"""
     monkeypatch.setattr(health_check, "LLM_SCRIPT", "Z:/missing/llm_call.py")
     monkeypatch.setattr(health_check.sys, "version_info", (3, 8))
-    monkeypatch.setattr("core.runners.cpp_runner.CppRunner._resolve_compiler", lambda self: None)
     monkeypatch.setattr("core.runners.r_runner.RRunner._resolve_rscript", lambda self: None)
     assert health_check.main([]) == 1
     assert "FAILED" in capsys.readouterr().out

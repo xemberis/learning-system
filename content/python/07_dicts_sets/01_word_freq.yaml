@@ -2,6 +2,7 @@ title: "词频统计"
 topic: "07_dicts_sets"
 difficulty: 2
 tags: ["dict", "split"]
+output_spacing: fields
 statement: |
   从标准输入读一行英文句子（用空白分单词），输出每个单词出现的次数。
   按**单词字典序**输出，每行一个 `单词 次数`，空格分隔。

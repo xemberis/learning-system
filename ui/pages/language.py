@@ -1,16 +1,21 @@
 import html
 
 import logging
+import sqlite3
 import streamlit as st
 
 from core.ai_generate import generate_variant
-from core.ai_review import follow_up, ask_lesson
-from core.judge import judge
+from core.ai_review import follow_up, ask_lesson, is_degraded_feedback
+from core.config import ai_disabled, is_public_deploy
+from core.judge import LOCAL_TIP_PREFIX, judge, save_judgement
 from core.loader import load_language
-from core.progress import ProgressDAO
+from core.progress import ProgressDAO, format_local_ts
+from ui.pending_judgements import awaiting_save, forget, remember
 from ui.components import (
-    LANG_META, ai_feedback_block, code_editor, drop_shown_judge_result, hero, io_block,
-    judge_result_key, lesson_box, navigate_to_problem, render_empty_state, render_error_notice, render_notice, section_title, stderr_block, verdict_banner,
+    LANG_META, REVIEW_TARGET_KEY, RETURN_DESTINATIONS, RETURN_TARGET_KEY, get_return_target, get_review_target,
+    ai_feedback_block, code_editor, drop_shown_judge_result, hero, io_block,
+    judge_result_key, lesson_box, navigate_to_problem, render_empty_state, render_error_notice,
+    render_info_notice, render_notice, section_title, stderr_block, track_draft_editor, verdict_banner,
 )
 
 
@@ -183,9 +188,24 @@ def _active_problem(base_problem):
     return v, True
 
 
+def _return_to_source(target):
+    st.session_state.route = target.route
+    if target.route == "path_detail" and target.milestone_id:
+        st.session_state.selected_milestone_id = target.milestone_id
+
+
+def _return_to_review():
+    target = get_review_target()
+    if target and target.queue == "wrong":
+        st.session_state["_review_return_tab"] = "weak" if target.topic else "wrong"
+    st.session_state.route = "mistakes"
+    st.rerun()
+
+
 def render_language():
     _ensure_state()
     lang = st.session_state.get("selected_lang")
+    return_target = get_return_target()
     if not lang:
         render_notice("请先在主页选择一门语言。")
         return
@@ -199,6 +219,14 @@ def render_language():
         return
 
     meta = LANG_META[lang]
+    hero(f"{meta['name']} 练习", meta['tagline'], kicker="PLAYGROUND / 编程练习")
+    if return_target:
+        destination = RETURN_DESTINATIONS[return_target.route]
+        st.button(f"← 返回{destination}", key=f"back_{return_target.route}",
+                  on_click=_return_to_source, args=(return_target,))
+    elif get_review_target():
+        if st.button("← 返回错题与复习", key="review_overview"):
+            _return_to_review()
     topics = load_language(lang)
     if not topics:
         render_error_notice(
@@ -212,6 +240,7 @@ def render_language():
     sel = st.session_state.pop("selection", None)
     target_slug = None
     target_problem_id = None
+    kept_draft = False
     if sel and sel.get("lang") == lang:
         target_slug = sel.get("topic_slug")
         target_problem_id = sel.get("problem_id")
@@ -228,6 +257,16 @@ def render_language():
                         if p.id == target_problem_id:
                             st.session_state.selected_problem_idx = j
                             st.session_state[f"problem_select_{lang}_{t.slug}"] = j
+                            if sel.get("open_lesson"):
+                                st.session_state["_focused_lesson"] = p.id
+                            previous = sel.get("previous_submission")
+                            if isinstance(previous, str):
+                                draft_key = _problem_key(p.id)
+                                draft = st.session_state.get(draft_key, p.starter_code)
+                                if draft == p.starter_code:
+                                    st.session_state[draft_key] = previous
+                                elif draft != previous:
+                                    kept_draft = True
                             break
                 break
 
@@ -239,8 +278,12 @@ def render_language():
         return
     if st.session_state.selected_problem_idx >= len(topic.problems):
         st.session_state.selected_problem_idx = 0
+    if return_target and (return_target.lang, return_target.problem_id) != (lang, topic.problems[st.session_state.selected_problem_idx].id):
+        render_notice(f"题库刚刚发生变化，原题暂时找不到。请返回{destination}重新选择。")
+        return
 
-    hero(f"{meta['name']} 练习", f"{meta['tagline']} · 选择专题与题目，完成后立即获得反馈")
+    if kept_draft:
+        render_info_notice("已保留当前草稿，没有用上次提交覆盖它。")
 
     # 整段用 try/finally 保证 dao 在 st.rerun() 抛 StopException 时也释放
     dao = ProgressDAO()
@@ -250,13 +293,144 @@ def render_language():
         dao.close()
 
 
+def _queue_draft_action(action, lang, pid, displayed):
+    # 参数来自点击前渲染的版本。若只在 rerun 中重新查询，就会用其他窗口刚写的内容做校验。
+    st.session_state["_draft_action"] = (action, lang, pid, displayed)
+
+
+def _draft_controls(dao, lang: str, pid: str, code: str, *, pending=False) -> str | None:
+    """手动存一份能跨重启恢复的草稿。用户明确选择恢复前不覆盖编辑区。"""
+    request = st.session_state.pop("_draft_action", None)
+    if is_public_deploy() or pid.startswith("AI_VARIANT::"):
+        return None
+    try:
+        draft = dao.get_editor_draft(lang, pid)
+        saved = draft[0] if draft else None
+        if request and request[1:3] == (lang, pid):
+            action, _, _, expected = request
+            if expected == saved:
+                if action == "save" and code.strip() and dao.replace_editor_draft(lang, pid, code, expected):
+                    st.toast("草稿已保存到本机")
+                    st.rerun()
+                if action == "delete" and saved is not None and dao.delete_editor_draft(lang, pid, saved):
+                    st.toast("已删除草稿，编辑区内容保留")
+                    st.rerun()
+                if action == "restore" and not pending and saved is not None and saved != code:
+                    st.session_state["_before_draft_restore"] = (lang, pid, code, saved)
+                    return saved
+            render_notice("本机草稿已变化或暂时无法替换，编辑区内容保留。请核对最新草稿再操作。")
+        label = f"本机草稿 · {format_local_ts(draft[1])}" if draft else "本机草稿 · 保存后可跨会话继续"
+        target = get_return_target()
+        opened = bool(draft and target and target.route == "catalog" and (target.lang, target.problem_id) == (lang, pid))
+        with st.expander(label, expanded=opened or bool(request)):
+            st.caption("每题保留一份，重置编辑器不会删除草稿。草稿不计入练习进度。")
+            backup = st.session_state.get("_before_draft_restore")
+            if backup and backup[:2] == (lang, pid) and backup[3] == code:
+                if st.button("撤销草稿替换", key=f"draft_undo_{pid}", disabled=pending):
+                    st.session_state.pop("_before_draft_restore")
+                    return backup[2]
+            st.button("更新本机草稿" if draft else "保存本机草稿", key=f"draft_save_{pid}",
+                      disabled=not code.strip() or saved == code,
+                      on_click=_queue_draft_action, args=("save", lang, pid, saved))
+            if draft:
+                st.code(draft[0], language="text" if lang == "agent_dev" else lang)
+                restore, remove = st.columns(2)
+                with restore:
+                    st.button("用草稿替换编辑区", key=f"draft_restore_{pid}", disabled=pending or saved == code,
+                              on_click=_queue_draft_action, args=("restore", lang, pid, saved))
+                with remove:
+                    st.button("删除这份草稿", key=f"draft_delete_{pid}",
+                              on_click=_queue_draft_action, args=("delete", lang, pid, saved))
+    except sqlite3.Error:
+        logger.warning("editor draft unavailable", exc_info=True)
+        render_notice("无法读写本机草稿，编辑区内容保留。离开前请复制备份。")
+    return None
+
+
+def _history_diff(current: str, saved: str) -> None:
+    import difflib
+
+    if max(len(current), len(saved)) > 80_000 or max(current.count("\n"), saved.count("\n")) > 1000:
+        st.caption("内容较长，请直接查看历史版本。")
+        return
+    changes = difflib.unified_diff(current.splitlines(), saved.splitlines(),
+                                   fromfile="编辑区", tofile="历史提交", lineterm="")
+    diff = "\n".join(changes)
+    if diff:
+        st.code(diff, language="diff", wrap_lines=True)
+    else:
+        st.caption("两份内容只有换行不同。")
+
+
+def _history_controls(dao, lang: str, pid: str, code: str, *, pending: bool) -> str | None:
+    """按需读取本题的一份历史代码，替换和撤销均只修改当前编辑器。"""
+    if is_public_deploy() or not st.toggle("本题提交历史", key=f"history_show_{pid}"):
+        return None
+    if pending:
+        st.caption("请先重试保存上次判定，再替换编辑区。")
+    backup = st.session_state.get("_before_history_restore")
+    if backup and backup[:2] == (lang, pid) and backup[3] == code:
+        if st.button("撤销上次替换", key=f"history_undo_{pid}", disabled=pending):
+            st.session_state.pop("_before_history_restore")
+            return backup[2]
+    filters = {"全部": None, "仅未通过": False, "仅通过": True}
+    choice = st.radio("筛选提交", list(filters), horizontal=True, key=f"history_filter_{pid}")
+    scope = (lang, pid, choice)
+    page = st.session_state.get("_history_page")
+    if not page or page["scope"] != scope:
+        page = st.session_state["_history_page"] = {"scope": scope, "cursors": [None]}
+    cursors = page["cursors"]
+    limit = 10
+    try:
+        rows = dao.problem_attempts(lang, pid, passed=filters[choice], before=cursors[-1], limit=limit + 1)
+        if len(cursors) > 1 or len(rows) > limit:
+            newer, older = st.columns(2)
+            with newer:
+                if st.button("较新的记录", key=f"history_newer_{pid}", disabled=len(cursors) == 1):
+                    cursors.pop()
+                    st.rerun()
+            with older:
+                if st.button("更早的记录", key=f"history_older_{pid}", disabled=len(rows) <= limit):
+                    cursors.append(rows[limit - 1]["id"])
+                    st.rerun()
+        if not rows:
+            st.caption("当前范围还没有提交。")
+            return None
+        labels = {r["id"]: f"#{r['id']} · {format_local_ts(r['ts'])} · {'通过' if r['passed'] else '未通过'}"
+                  for r in rows[:limit]}
+        selected = st.selectbox("选择版本", list(labels), format_func=labels.get,
+                                key=f"history_id_{pid}_{choice}_{cursors[-1]}")
+        detail = dao.problem_attempt(lang, pid, selected)
+    except sqlite3.Error:
+        logger.warning("submission history unavailable", exc_info=True)
+        render_notice("暂时无法读取历史提交，仍可继续编辑。")
+        return None
+    if detail is None:
+        st.caption("该版本已不存在，请重新选择。")
+        return None
+    saved = detail["code"]
+    if saved == code:
+        st.caption("当前编辑区与这次提交完全相同。")
+    elif st.toggle("与编辑区对比", key=f"history_diff_{pid}"):
+        _history_diff(code, saved)
+    else:
+        st.code(saved, language="text" if lang == "agent_dev" else lang, wrap_lines=True)
+    if detail["feedback"]:
+        _render_feedback(detail["feedback"])
+    if saved != code:
+        st.caption("只替换编辑区，不会运行、计分或改写草稿。继续编辑前可撤销一次。")
+        if st.button("用这次提交替换编辑区", key=f"history_restore_{pid}_{selected}", disabled=pending):
+            st.session_state["_before_history_restore"] = (lang, pid, code, saved)
+            return saved
+    return None
+
+
 def _render_body(lang, topics, topic, dao):
     # 顶部：醒目的返回主页 / 换语言入口（不必去翻侧栏）
-    top_l, _ = st.columns([1, 5])
-    with top_l:
-        if st.button("← 返回首页", use_container_width=True, key=f"back_home_{lang}"):
-            st.session_state.route = "home"
-            st.rerun()
+    return_target = get_return_target()
+    if (not return_target or return_target.route == "path_detail") and st.button("← 返回首页", key=f"back_home_{lang}"):
+        st.session_state.route = "home"
+        st.rerun()
 
     # 专题 / 题目是当前任务的核心控制项，放在正文顶部，避免被全局侧栏挤到折叠区下方。
     nav_topic, nav_problem = st.columns([3, 2], gap="medium")
@@ -272,15 +446,18 @@ def _render_body(lang, topics, topic, dao):
             key=select_key,
         )
         if new_topic_idx != st.session_state.selected_topic_idx:
+            st.session_state.pop(RETURN_TARGET_KEY, None)
             st.session_state.selected_topic_idx = new_topic_idx
             st.session_state.selected_problem_idx = 0
+            st.session_state.pop(REVIEW_TARGET_KEY, None)
             drop_shown_judge_result()
             st.rerun()
 
     with nav_problem:
         problem_options = []
+        topic_statuses = dao.statuses_for(lang, (problem.id for problem in topic.problems))
         for p in topic.problems:
-            status = dao.get_status(lang, p.id)
+            status = topic_statuses.get(p.id, "unseen")
             badge = {"solved": "已通过", "wrong": "待改", "unseen": "未尝试"}.get(status, "未尝试")
             problem_options.append(f"{p.title} · {badge}")
         problem_key = f"problem_select_{lang}_{topic.slug}"
@@ -293,12 +470,19 @@ def _render_body(lang, topics, topic, dao):
             key=problem_key,
         )
         if new_problem_idx != st.session_state.selected_problem_idx:
+            st.session_state.pop(RETURN_TARGET_KEY, None)
             st.session_state.selected_problem_idx = new_problem_idx
+            st.session_state.pop(REVIEW_TARGET_KEY, None)
             drop_shown_judge_result()
             st.rerun()
 
     base_problem = topic.problems[st.session_state.selected_problem_idx]
-    active, is_variant = _active_problem(base_problem)
+    review_target = get_review_target()
+    if (return_target is not None and (return_target.lang, return_target.problem_id) == (lang, base_problem.id)
+            or review_target is not None and (review_target.lang, review_target.problem_id) == (lang, base_problem.id)):
+        active, is_variant = base_problem.to_dict(), False
+    else:
+        active, is_variant = _active_problem(base_problem)
     active_id = active["id"]
     _touch_problem(active_id)  # LRU 回收：防止长会话 session_state 无界累积
 
@@ -311,9 +495,27 @@ def _render_body(lang, topics, topic, dao):
             logger.debug("language: lesson_viewed 事件上报失败", exc_info=True)
 
     # 双栏布局：左侧题面/讲解，右侧编辑器/结果
-    left_col, right_col = st.columns([38, 62], gap="medium")
+    def continue_after_pass():
+        if review_target is not None and (review_target.lang, review_target.problem_id) == (lang, active_id):
+            _render_review_continuation(dao, lang, active_id)
+            return
+        if return_target:
+            from ui.pages.path import render_selected_path_continuation
+            if render_selected_path_continuation(dao, return_target):
+                return
+        _render_practice_continuation(dao, lang, topic, st.session_state.selected_problem_idx)
+
+    if active.get("judge_mode") == "self_check":
+        from ui.pages.self_check import render_check
+        render_check(dao, topic, base_problem, continue_after_pass)
+        return
+
+    with st.container(key="practice_workspace"):
+        left_col, right_col = st.columns([43, 57], gap="medium")
 
     is_open = active.get("judge_mode") == "ai_open"
+    pilot = "本机试学" in (active.get("tags") or [])
+    pause_ai = pilot or ai_disabled() or bool(st.session_state.get("pause_ai"))
     key = _problem_key(active_id)
     if key not in st.session_state:
         st.session_state[key] = active.get("starter_code", "")
@@ -328,34 +530,47 @@ def _render_body(lang, topics, topic, dao):
                 unsafe_allow_html=True,
             )
         with st.container(border=True):
-            st.markdown(f"**{active['title']}**")
+            section_title(active["title"])
             st.markdown(active.get("statement", ""))
+            if lang == "sql" and len(active.get("expected_rows") or []) > 1:
+                st.caption("本题返回多行。请在最外层查询用 ORDER BY 指定题目要求的顺序。")
+        if lang == "sql" and active.get("setup_sql"):
+            with st.expander("查看表结构和示例数据", expanded=False):
+                st.code(active["setup_sql"], language="sql", wrap_lines=True)
         if active.get("hints"):
             with st.expander("💡 不会做？看提示", expanded=False):
                 for h in active["hints"]:
                     st.markdown(f"- {h}")
 
-        with st.expander("📖 知识点讲解", expanded=False):
+        open_lesson = st.session_state.pop("_focused_lesson", None) == active_id
+        with st.expander("📖 知识点讲解", expanded=open_lesson):
             lesson_box(topic.lesson_md or "(本节暂无讲解)")
-            _render_lesson_chat(lang, topic)
+            if not pause_ai:
+                _render_lesson_chat(lang, topic)
 
-        gen_col, back_col = st.columns(2)
-        with gen_col:
-            if st.button("✨ AI 变式题", key=f"gen_{base_problem.id}", use_container_width=True):
-                with st.spinner("AI 正在出题（最长约 45 秒）..."):
-                    variant = generate_variant(lang, base_problem.to_dict())
-                if variant:
-                    st.session_state.ai_variants[base_problem.id] = variant
-                    st.session_state.pop(judge_result_key(active_id), None)
-                    st.rerun()
-                else:
-                    render_error_notice(
-                        "AI 出题失败",
-                        reason="模型调用暂不可用或超时",
-                        next_action="请稍后再试；可先用原题继续练习",
-                    )
-        with back_col:
-            if is_variant:
+        if is_variant:
+            gen_col, back_col = st.columns(2)
+        else:
+            gen_col, back_col = st.container(), None
+        if not pause_ai:
+            with gen_col:
+                if st.button("✨ AI 变式题", key=f"gen_{base_problem.id}", use_container_width=True):
+                    with st.spinner("AI 正在出题（最长约 45 秒）..."):
+                        variant = generate_variant(lang, base_problem.to_dict())
+                    if variant:
+                        st.session_state.ai_variants[base_problem.id] = variant
+                        st.session_state.pop(RETURN_TARGET_KEY, None)
+                        st.session_state.pop(REVIEW_TARGET_KEY, None)  # 变式不计入原题复习。
+                        st.session_state.pop(judge_result_key(active_id), None)
+                        st.rerun()
+                    else:
+                        render_error_notice(
+                            "AI 出题失败",
+                            reason="模型调用暂不可用或超时",
+                            next_action="请稍后再试；可先用原题继续练习",
+                        )
+        if is_variant:
+            with back_col:
                 if st.button("↩ 回到原题", key=f"back_{base_problem.id}", use_container_width=True):
                     st.session_state.ai_variants.pop(base_problem.id, None)
                     _retire_variant_state_keys(active_id)
@@ -364,107 +579,230 @@ def _render_body(lang, topics, topic, dao):
 
     with right_col:
         section_title("你的回答" if is_open else "代码编辑器")
+        if pause_ai:
+            st.caption("开放题需要 AI 评分。请先保存草稿，恢复 AI 后再提交。" if is_open
+                       else "仅本机判题 · 已关闭 AI 服务，仍可查看错误提示")
+        editor_key = _editor_key(active_id)
         if is_open:
             code = st.text_area(
                 "answer", value=st.session_state[key], height=320,
-                key=_editor_key(active_id), label_visibility="collapsed",
+                key=editor_key, label_visibility="collapsed",
                 placeholder="用你自己的话作答……AI 老师会按评分标准给你点评。",
             )
         else:
-            code = code_editor(st.session_state[key], lang=lang, key=_editor_key(active_id))
+            code = code_editor(st.session_state[key], lang=lang, key=editor_key)
         if code is not None:
             st.session_state[key] = code
+        result_slot = judge_result_key(active_id)
+        previous_result = st.session_state.get(result_slot)
+        pending = getattr(previous_result, "pending_save", None) is not None or awaiting_save(lang, active_id)
+        if pending and getattr(previous_result, "pending_save", None) is None:
+            render_notice("这道题有未保存的判定，请先在页面顶部的「待保存判定」中补存原提交。")
+        restored = None
+        if not is_variant:
+            current = st.session_state[key]
+            restored = _draft_controls(dao, lang, active_id, current, pending=pending)
+            if restored is None:
+                restored = _history_controls(dao, lang, active_id, current, pending=pending)
 
-        run_col, reset_col, ask_col = st.columns([2, 1, 2])
+        if pause_ai:
+            run_col, reset_col = st.columns([2, 1])
+        else:
+            run_col, reset_col, ask_col = st.columns([2, 1, 2])
         with run_col:
             btn_label = "📝 提交给 AI 评判" if is_open else "▶ 提交运行"
             # ①l1006-03/l1004-07：同题同代码已判定时禁点（挡手抖重复提交；改代码即解禁）
             _already_judged = (
-                st.session_state.get(judge_result_key(active_id)) is not None
+                previous_result is not None and not previous_result.retryable
+                and not getattr(previous_result, "history_only", False)
                 and (code or "") == (st.session_state.get(f"submitted_code::{active_id}") or "")
             )
             run_clicked = st.button(btn_label, type="primary", use_container_width=True,
-                                    key=f"run_{active_id}", disabled=_already_judged)
-            if _already_judged:
+                                    key=f"run_{active_id}", disabled=pending or _already_judged or (pause_ai and is_open))
+            if _already_judged and previous_result.pending_save is None:
                 st.caption("↻ 本次代码已判定（重复提交不会重复计分）；改动代码后可再次提交。")
         with reset_col:
-            if st.button("↺ 重置", use_container_width=True, key=f"reset_{active_id}"):
-                st.session_state[key] = active.get("starter_code", "")
+            if st.button("↺ 重置", use_container_width=True, key=f"reset_{active_id}", disabled=pending) or restored is not None:
+                st.session_state[key] = active.get("starter_code", "") if restored is None else restored
                 # epoch+1 → 编辑器 key 变化 → 组件重建，重置真正生效
                 epoch_key = f"editor_epoch::{active_id}"
                 st.session_state[epoch_key] = st.session_state.get(epoch_key, 0) + 1
                 st.session_state.pop(judge_result_key(active_id), None)
                 st.rerun()
-        with ask_col:
-            if st.button("💬 做题中问 AI", use_container_width=True, key=f"preask_{active_id}"):
-                st.session_state[f"show_preask::{active_id}"] = True
-                st.rerun()
+        if not pause_ai:
+            with ask_col:
+                if st.button("💬 做题中问 AI", use_container_width=True, key=f"preask_{active_id}"):
+                    st.session_state[f"show_preask::{active_id}"] = True
+                    st.rerun()
+
+        # Bind after reset can rerun, so old widget text cannot overwrite an intentional reset.
+        track_draft_editor(key, editor_key)
 
         # 做题中问 AI：渲染在右栏按钮下方，紧邻触发按钮（此前在左栏，点击后要跨栏找输入框）
-        if st.session_state.get(f"show_preask::{active_id}"):
+        if not pause_ai and st.session_state.get(f"show_preask::{active_id}"):
             _render_pre_submit_chat(lang, topic, active, active_id, st.session_state.get(key, ""))
 
         if run_clicked:
             spinner_msg = ("⏳ AI 老师正在评判你的回答（通常几秒，网络慢时最长约 45 秒）..."
-                           if is_open else "⏳ 正在运行代码并请 AI 点评（通常几秒，网络慢时最长约 45 秒）...")
-            with st.spinner(spinner_msg):
+                           if is_open else "正在运行代码并检查输出…")
+            with st.spinner("正在本机判题…" if pause_ai else spinner_msg):
                 judge_dao = None if is_variant else dao
-                result = judge(lang, active, code or "", dao=judge_dao)
+                result = judge(lang, active, code or "", dao=judge_dao, pause_ai=pause_ai)
             st.session_state[judge_result_key(active_id)] = result
             st.session_state.last_judge_pid = active_id
-            st.session_state[f"submitted_code::{active_id}"] = code or ""
-            # 判定完成即时提示：结果区在编辑器下方，rerun 后页面回顶，用户容易看不到
-            st.toast("✅ 已判定，结果在下方" if result.passed else "❌ 未通过，看下方对比与点评")
-            st.session_state[f"chat_ctx::{active_id}"] = {
-                "code": code or "",
-                "run_result": result.run_result,
-                "passed": result.passed,
-                "review": result.ai_feedback,
-            }
-            st.session_state[f"chat_history::{active_id}"] = []
+            if result.pending_save is not None:
+                remember(result, active["title"])
+            if not result.retryable:
+                st.session_state[f"submitted_code::{active_id}"] = code or ""
+                # 判定完成即时提示：结果区在编辑器下方，rerun 后页面回顶，用户容易看不到
+                if result.pending_save is None:
+                    if result.ai_feedback.startswith(LOCAL_TIP_PREFIX):
+                        st.toast("✅ 已通过" if result.passed else "请查看下方的格式提示")
+                    else:
+                        st.toast("✅ 已判定，结果在下方" if result.passed else "❌ 未通过，看下方对比与点评")
+                st.session_state[f"chat_ctx::{active_id}"] = {
+                    "code": code or "",
+                    "run_result": result.run_result,
+                    "passed": result.passed,
+                    "review": result.ai_feedback,
+                }
+                st.session_state[f"chat_history::{active_id}"] = []
 
         if (
             st.session_state.get(judge_result_key(active_id)) is not None
             and st.session_state.get("last_judge_pid") == active_id
         ):
             r = st.session_state[judge_result_key(active_id)]
-            if is_open:
-                verdict_banner(r.passed, 0)
+            tip = r.ai_feedback.removeprefix(LOCAL_TIP_PREFIX) if r.ai_feedback.startswith(LOCAL_TIP_PREFIX) else ""
+            changed = not r.retryable and (code or "") != st.session_state.get(f"submitted_code::{active_id}")
+            if r.pending_save is not None:
+                render_notice("判题已完成，学习进度未保存。请重试保存，切页后可在顶部补存。刷新或退出会话前请先保存。"
+                              if awaiting_save(lang, active_id) else "判题已完成，学习进度未保存。请在离开前重试保存。")
+                if st.button("重试保存上次判定", key=f"save_judge_{active_id}",
+                             help="只补存原提交和反馈，不重新运行代码或请求 AI。"):
+                    r = save_judgement(r, dao)
+                    st.session_state[result_slot] = r
+                    if r.pending_save is None:
+                        forget(lang, active_id)
+                        st.toast("已补入历史，保留了更新的学习进度" if r.history_only else "学习进度已保存")
+                        st.rerun()
+            history_only = getattr(r, "history_only", False)
+            if history_only:
+                render_info_notice("这道题已有更新的记录。本次判定已按原提交时间保存到历史，未更改当前进度和复习计划。")
+            if changed:
+                render_info_notice("编辑器内容已修改。下方显示的是上次提交的结果，当前版本尚未判定。")
+            if not r.retryable:
+                elapsed = getattr(r.run_result, "elapsed_ms", 0) if r.run_result else 0
+                verdict_banner(r.passed, elapsed, tip=tip)
+                if r.test_count > 1:
+                    st.caption(f"测试通过 {r.passed_count}/{r.test_count} 组 · "
+                               + ("下方展示最后一组输出" if r.passed else f"停在第 {r.passed_count + 1} 组"))
+                if r.passed and not is_variant and not changed and r.pending_save is None and not history_only:
+                    continue_after_pass()
+                if pilot and r.passed and not changed and active.get("reference_answer"):
+                    with st.expander("通过后对照参考实现"):
+                        st.code(active["reference_answer"], language="python")
+
+            if r.retryable:
+                render_notice(r.retry_notice or "AI 评判暂时不可用。判题结果未记录，你可以保留原回答并再次提交。")
+            elif r.replayed:
+                render_info_notice(r.diff_hint + "。已取回上次反馈，没有重新运行。")
+                if not tip:
+                    _render_feedback(r.ai_feedback)
+            elif is_open:
                 if r.expected_display and r.expected_display != "（开放题，无标准答案）":
                     with st.expander("📖 参考答案（写完再看）", expanded=False):
                         st.markdown(r.expected_display)
-                if "暂时不可用" in (r.ai_feedback or ""):
-                    render_notice("⚠️ AI 评判服务暂时不可用。判题结果未记录，请稍后重试。")
-                else:
-                    ai_feedback_block(r.ai_feedback)
-                _render_chat(lang, active, active_id)
+                ai_feedback_block(r.ai_feedback)
+                if not pause_ai:
+                    _render_chat(lang, active, active_id)
             else:
-                elapsed = getattr(r.run_result, "elapsed_ms", 0) if r.run_result else 0
-                verdict_banner(r.passed, elapsed)
                 cmp_left, cmp_right = st.columns(2)
                 with cmp_left:
-                    section_title("期望输出")
+                    section_title("参考输出" if tip and r.passed else "期望输出")
                     io_block(r.expected_display, kind="expected")
-                    if not r.passed:
-                        # K-2 两段式（154241 验收③）：未通过时判题侧只下发规模差异，不给期望值
-                        st.caption("🔒 未通过时只显示规模/行数差异，答对后这里展示全量对照。")
                 with cmp_right:
                     section_title("你的输出")
                     io_block(r.actual_display, kind="actual")
-                if r.diff_hint:
+                if r.diff_hint and not tip:
                     st.caption(f"💡 {r.diff_hint}")
                 if r.run_result and r.run_result.stderr:
                     section_title("错误信息")
                     stderr_block(r.run_result.stderr)
-                if "暂时不可用" in (r.ai_feedback or ""):
-                    # l919-03：notice 档位统一——st.info 改走 render_notice 统一形态（降级说明+下一步）。
-                    render_notice("AI 点评暂时不可用（不影响判题结果）。下一步：稍后重新提交即可获得点评。")
-                else:
-                    ai_feedback_block(r.ai_feedback)
-                _render_chat(lang, active, active_id)
+                if not tip:
+                    _render_feedback(r.ai_feedback)
+                if not pause_ai:
+                    _render_chat(lang, active, active_id)
 
     # 底部：上一个 / 下一个知识点切换
     _render_topic_nav(lang, topics)
+
+
+def _render_feedback(feedback: str) -> None:
+    if is_degraded_feedback(feedback):
+        # 保留本机错误定位。此时原提交已经判定，不指引用户重复提交。
+        render_notice(feedback)
+    elif (feedback or "").startswith(("本机判题已完成", LOCAL_TIP_PREFIX)):
+        st.caption(feedback)
+    else:
+        ai_feedback_block(feedback)
+
+
+def _render_practice_continuation(dao, lang: str, topic, current_idx: int) -> None:
+    """Continue inside the current topic without replacing the result until clicked."""
+    statuses = dao.statuses_for(lang, (problem.id for problem in topic.problems))
+    pending = [i for i, problem in enumerate(topic.problems) if statuses.get(problem.id) != "solved"]
+    if not pending:
+        st.caption(f"本专题全部通过 · {len(topic.problems)}/{len(topic.problems)} 道")
+        return
+    if ai_disabled() or st.session_state.get("pause_ai"):
+        pending = [i for i in pending if topic.problems[i].judge_mode != "ai_open"]
+        if not pending:
+            st.caption("本专题剩下的开放题需要 AI 判题。你可以先阅读讲义或切换到下一个专题。")
+            return
+    next_idx = next((i for i in pending if i > current_idx), None)
+    label = "继续本专题 →"
+    if next_idx is None:
+        next_idx = next((i for i in pending if i < current_idx), None)
+        label = "补做本专题 →"
+    if next_idx is None:
+        return
+    problem = topic.problems[next_idx]
+    status = "待改" if statuses.get(problem.id) == "wrong" else "未尝试"
+    st.caption(f"接下来：{problem.title} · {status}")
+    if st.button(label, type="primary", key=f"practice_next_{problem.id}"):
+        navigate_to_problem(lang, topic.slug, problem.id)
+
+
+def _render_review_continuation(dao, lang: str, pid: str) -> None:
+    target = get_review_target()
+    if target is None or (target.lang, target.problem_id) != (lang, pid):
+        return
+    from ui.pages.mistakes import next_review_problem
+
+    queue = target.queue
+    next_problem = next_review_problem(dao, queue, (lang, pid), scope=target.scope, previous_lane=target.lane,
+                                       topic_slug=target.topic, query=target.query)
+    if next_problem is not None:
+        next_lang, next_topic, next_pid, title, lane = next_problem
+        label, suffix = {
+            "mixed": ("继续混合复习 →", " · 错题重做" if lane == "wrong" else " · 到期复习"),
+            "wrong": ("下一道错题 →", ""),
+            "due": ("复习下一题 →", ""),
+        }[queue]
+        if target.topic:
+            label = "继续本专题错题 →"
+        st.caption(f"接下来：{title}{suffix}")
+        if st.button(label, type="primary", key=f"next_review_{queue}_{next_lang}_{next_pid}"):
+            navigate_to_problem(next_lang, next_topic, next_pid, review_queue=queue,
+                                review_scope=target.scope, review_lane=lane,
+                                review_topic=target.topic, review_query=target.query)
+    elif target.topic:
+        st.caption("本专题目前可以重做的错题已练完。")
+    elif target.scope or target.query:
+        st.caption("当前筛选范围内可以复习的题已练完。")
+    if st.button("返回错题与复习", key="back_to_review_queue"):
+        _return_to_review()
 
 
 def _render_topic_nav(lang, topics):

@@ -6,7 +6,7 @@ judge_mode: run
 statement: |
   `department` 列写得乱七八糟：`Sales`、`sales `（带空格）、`HR`、`hr`……其实是同一批部门。
 
-  请先**去首尾空格 + 转成小写**统一，再输出有几个不同部门——
+  请先**去首尾空格 + 转成小写**统一，再输出不重复的部门名，
   按字母顺序，每行一个。
 
   期望输出 engineering / hr / sales。

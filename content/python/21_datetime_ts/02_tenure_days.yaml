@@ -2,6 +2,7 @@ title: "计算工龄天数"
 topic: "21_datetime_ts"
 difficulty: 3
 tags: ["datetime", "timedelta"]
+output_spacing: numeric
 statement: |
   员工入职日期为 `2022-06-01`，当前日期为 `2024-06-01`。
   计算并打印工龄天数。

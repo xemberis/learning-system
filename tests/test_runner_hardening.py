@@ -2,8 +2,8 @@
 """判题运行器健壮性与安全边界对抗测试包（task 20260904-193458-6a3c, B18）。
 
 不改执行器一行代码；针对 python_runner 与 sql_runner 的未覆盖边界写对抗用例，
-每个用例断言"被挡住/被截断/被杀掉"的具体表现。C++/R runner 因本机缺 g++/Rscript
-沿用既有 skip 约定（见 test_cpp_runner.py / test_r_runner.py）。
+每个用例断言"被挡住/被截断/被杀掉"的具体表现。
+R 安装可用性检查见 test_r_runner.py。
 """
 import pytest
 

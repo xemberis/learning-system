@@ -2,6 +2,7 @@ title: "各班人数"
 topic: "10_pandas_filter_group"
 difficulty: 1
 tags: ["groupby", "size"]
+output_spacing: fields
 statement: |
   按 `class` 分组数人数（用 `.size()`），按字母升序输出 `班 人数`。
 

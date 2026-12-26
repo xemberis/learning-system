@@ -1,57 +1,67 @@
-# -*- coding: utf-8 -*-
-"""A5①（2026-09-27 用户授权）：测试态禁开默认生产库——机制化闸的正面/反向用例。
-
-由来：波次 15 `learn36` 首版测试传 `dao=None`，`core/judge.py:_record_attempt` 自开默认路径
-＝`data/progress.db`，往生产库写出 14 行合成数据（事后经用户批准定点清除）。此前这条防线
-只写在派单横幅与个别测试文件头（人工约定），本件把它钉成机制。
-
-判据三条：① pytest 进程内、无覆盖 ⇒ 拒开且报错文本点名 A5 与默认库路径；
-② 显式 db_path／`LS_PROGRESS_DB`／`LS_ALLOW_DEFAULT_DB_IN_TESTS=1` 三条出口都放行；
-③ 非 pytest 进程（真 app／脚本）完全不受影响——闸只拦测试态，不改运行期行为。
-"""
 import os
-import pathlib
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from core import progress
+from core.progress import ProgressDAO
 
-from core.progress import _DEFAULT_DB, ProgressDAO, _guard_default_db_in_tests
 
-
-def test_default_db_guard_raises_in_pytest(monkeypatch):
+@pytest.mark.parametrize("source", ["missing", "explicit", "environment"])
+def test_personal_db_is_blocked_before_connect(monkeypatch, source):
     monkeypatch.delenv("LS_PROGRESS_DB", raising=False)
-    monkeypatch.delenv("LS_ALLOW_DEFAULT_DB_IN_TESTS", raising=False)
-    assert os.environ.get("PYTEST_CURRENT_TEST"), "本用例前提是 PYTEST_CURRENT_TEST 在册"
-    with pytest.raises(RuntimeError) as ei:
-        ProgressDAO()
-    msg = str(ei.value)
-    assert "A5" in msg and _DEFAULT_DB in msg, msg
-    # 反向对照：闸是"拒开"，不是"静默换库"——默认路径常量一个字不能变
-    assert _DEFAULT_DB.endswith(os.path.join("data", "progress.db")), _DEFAULT_DB
-
-
-def test_guard_allows_explicit_path_env_and_explicit_optin(monkeypatch, tmp_path):
-    monkeypatch.delenv("LS_PROGRESS_DB", raising=False)
-    monkeypatch.delenv("LS_ALLOW_DEFAULT_DB_IN_TESTS", raising=False)
-
-    explicit = ProgressDAO(str(tmp_path / "explicit.db"))       # ① 显式 db_path
-    explicit.close()
-
-    monkeypatch.setenv("LS_PROGRESS_DB", str(tmp_path / "env.db"))   # ② env 覆盖
-    by_env = ProgressDAO()
-    assert by_env.db_path == str(tmp_path / "env.db")
-    by_env.close()
-
-    monkeypatch.delenv("LS_PROGRESS_DB", raising=False)              # ③ 显式例外开关
     monkeypatch.setenv("LS_ALLOW_DEFAULT_DB_IN_TESTS", "1")
-    _guard_default_db_in_tests(None, None)   # 不抛即通过（真开生产库不在测试里做）
+    personal = Path(progress._DEFAULT_DB)
+    alias = str(personal.parent / ".." / "data" / personal.name)
+    explicit = alias if source == "explicit" else None
+    if source == "environment":
+        monkeypatch.setenv("LS_PROGRESS_DB", alias)
+        explicit = ""  # Falsy explicit arguments fall back to the environment.
+    monkeypatch.setattr(progress.sqlite3, "connect", lambda *a, **k: pytest.fail("opened personal DB"))
+    with pytest.raises(RuntimeError, match="A5"):
+        ProgressDAO(explicit)
 
 
-def test_guard_is_inert_outside_pytest(monkeypatch):
-    """非 pytest 进程不受影响：闸只拦测试态。"""
-    monkeypatch.delenv("LS_PROGRESS_DB", raising=False)
-    monkeypatch.delenv("LS_ALLOW_DEFAULT_DB_IN_TESTS", raising=False)
+def test_guard_blocks_another_hard_link_to_personal_db(monkeypatch, tmp_path):
+    personal = tmp_path / "personal.db"
+    personal.touch()
+    alias = tmp_path / "same-file.db"
+    os.link(personal, alias)
+    monkeypatch.setattr(progress, "_DEFAULT_DB", str(personal))
+    monkeypatch.setattr(progress.sqlite3, "connect", lambda *a, **k: pytest.fail("opened personal DB"))
+    with pytest.raises(RuntimeError, match="A5"):
+        ProgressDAO(str(alias))
+
+
+def test_isolated_databases_remain_available(monkeypatch, tmp_path):
+    assert os.environ["LS_TEST_MODE"] == "1"
+    monkeypatch.setenv("LS_PROGRESS_DB", str(tmp_path / "env.db"))
+    for path in (None, str(tmp_path / "explicit.db"), ":memory:"):
+        dao = ProgressDAO(path)
+        assert dao.db_path == (path or os.environ["LS_PROGRESS_DB"])
+        dao.close()
+
+
+def test_manual_test_process_inherits_guard_without_pytest_marker(monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
-    _guard_default_db_in_tests(None, None)   # 不抛即通过
+    monkeypatch.delenv("LS_PROGRESS_DB", raising=False)
+    result = subprocess.run(
+        [sys.executable, "-c", "from core.progress import ProgressDAO; ProgressDAO()"],
+        capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"}, check=False,
+    )
+    assert result.returncode != 0
+    assert "测试态禁开个人进度库" in result.stderr
+
+
+def test_normal_application_may_use_default_location(monkeypatch, tmp_path):
+    monkeypatch.delenv("LS_TEST_MODE", raising=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.delenv("LS_PROGRESS_DB", raising=False)
+    simulated_personal_db = str(tmp_path / "application.db")
+    monkeypatch.setattr(progress, "_DEFAULT_DB", simulated_personal_db)
+    dao = ProgressDAO()
+    assert dao.db_path == simulated_personal_db
+    dao.close()

@@ -1,0 +1,34 @@
+title: "设计项目级自证闭环（verify-app 五段法）"
+topic: "19_harness_and_verify"
+difficulty: 5
+tags: ["agent_dev", "verification", "harness", "self_check"]
+judge_mode: "self_check"
+hints:
+  - "核对五段核心职责：Launch（真可用） / Doctor（只读探针） / Drive（稳定句柄） / Evidence（副作用+结果） / Cleanup（绝不误删证据）。"
+  - "特别警惕两类隐蔽坑：kill 进程名误杀用户实例、清理脚本把刚截的证据图一起删了。"
+statement: |
+  你要为一个带本地 SQLite 数据库和 Web 界面的桌面学习应用设计项目级自证技能 `verify-app`。
+  某初版草案存在以下做法：
+  - Launch：启动进程后 `sleep 1` 就当就绪，直接连用户的正式 `data/progress.db`；
+  - Drive：按屏幕坐标 `(420, 310)` 点击提交按钮；
+  - Cleanup：执行 `taskkill /IM python.exe /F` 并删除整个 `tmp/` 目录（截图也存在 `tmp/` 里）。
+
+  请指出这版草案的全部致命缺陷，并给出符合 `create-verification-skill` 标准的五段式修正方案（`Launch / Doctor / Drive / Evidence / Cleanup`）。
+starter_code: ""
+checkpoint:
+  options:
+    - "只需要把 sleep 1 改成 sleep 5，其余做法很实用"
+    - "必须改为：隔离临时数据库+就绪健康探针（Launch/Doctor）、用语义选择器或真实 API 句柄驱动（Drive）、同时采集界面与落库副作用证据（Evidence）、只停本次启动的 PID 且清理绝不删除证据目录（Cleanup）"
+    - "只要单元测试全绿，完全不需要启动真实应用做端到端自证"
+  correct: 1
+rubric:
+  - "修正 Launch/Doctor：隔离临时 DB、用健康探针确认就绪而非盲目 sleep，并做只读状态核查"
+  - "修正 Drive/Evidence：用语义句柄或真实 API 取代脆弱坐标，并同时核对界面与落库副作用"
+  - "修正 Cleanup：只终止本次记录的 PID（禁按进程名全杀），且证据落点独立，清理后须核验旧证据仍在"
+reference_answer: |
+  选第 2 项。标准五段修正方案：
+  1. **Launch**：用环境变量指向独立临时库（如 `%TEMP%\verify.db`）和空闲端口启动服务，轮询 `/health` 确认服务与迁移均已就绪，记录本次子进程 PID；
+  2. **Doctor**：只读检查端口归属、环境变量隔离、依赖版本是否正常；
+  3. **Drive**：通过稳定句柄（ARIA label / `data-testid` / 路由与 API）走完整用户操作路径，不碰脆弱像素坐标；
+  4. **Evidence**：将操作前后截图、响应体与临时库落库查询结果写入独立证据目录，验证真实副作用；
+  5. **Cleanup**：仅终止本次记录的 PID 并删除临时 DB，**保留证据目录**，最后再次确认证据文件完整存在。

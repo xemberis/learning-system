@@ -1,0 +1,25 @@
+title: "B02 · 十分钟内答案相同就合并吗"
+topic: "15_retry_review"
+difficulty: 2
+tags: ["本机试学","B02","案例自评"]
+judge_mode: "self_check"
+hints: ["给两次传输分别标明作答编号和时刻。"]
+statement: |
+  AI 提交了这份补丁。
+  
+  ```python
+  if same_user and same_question and same_text and minutes < 10:
+      return last_result
+  ```
+  
+  哪组输入最能说明补丁会漏记？另写一组相反的反例，让它把一次提交误计两次。
+starter_code: ""
+checkpoint:
+  options: ["同一个编号，间隔 5 分钟重试","不同编号，隔 2 分钟主动重答相同文本","不同用户在同一秒作答"]
+  correct: 1
+rubric:
+  - "明确两个独立作答号被误合并"
+  - "写出同一编号超过时间窗的重试"
+  - "分别给出两组应记录的次数"
+reference_answer: |
+  同一用户同题两分钟内主动交相同文本，两个作答号应计两次，却被合并。同一编号 11 分钟后重试，本应只计一次，却可能写入两次。

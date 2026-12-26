@@ -33,7 +33,6 @@ ACHIEVEMENTS: List[Achievement] = [
     # Language achievements
     Achievement("python_first", "Python 启程", "🐍", "通过第一道 Python 题", "language"),
     Achievement("sql_first", "SQL 起步", "🗃️", "通过第一道 SQL 题", "language"),
-    Achievement("cpp_first", "C++ 初体验", "⚙️", "通过第一道 C++ 题", "language"),
     Achievement("r_first", "R 入门", "📊", "通过第一道 R 题", "language"),
     Achievement("agent_first", "Agent 觉醒", "🤖", "通过第一道 Agent 开发题", "language"),
     Achievement("python_half", "Python 过半", "🐍", "完成 Python 题库 50%", "language"),
@@ -53,6 +52,20 @@ _ACHIEVEMENT_MAP: Dict[str, Achievement] = {a.id: a for a in ACHIEVEMENTS}
 
 def get_achievement(aid: str) -> Optional[Achievement]:
     return _ACHIEVEMENT_MAP.get(aid)
+
+
+def _half_progress(dao: ProgressDAO, lang: str) -> float:
+    """旧题仍计入历史累计。课程半程只核对当前题号，奇数题库向上取整。"""
+    from core.loader import load_language
+    ids = {problem.id for topic in load_language(lang) for problem in topic.problems}
+    if not ids:
+        return 0.0
+    solved = sum(value == "solved" for value in dao.statuses_for(lang, ids).values())
+    return min(1.0, solved / ((len(ids) + 1) // 2))
+
+
+def _has_mistakes(summary: Dict) -> bool:
+    return any(row.get("wrong", 0) > 0 for row in summary.values())
 
 
 def check_achievements(dao: ProgressDAO) -> List[str]:
@@ -77,22 +90,18 @@ def check_achievements(dao: ProgressDAO) -> List[str]:
     # Language first solve
     lang_map = {
         "python": "python_first", "sql": "sql_first",
-        "cpp": "cpp_first", "r": "r_first", "agent_dev": "agent_first",
+        "r": "r_first", "agent_dev": "agent_first",
     }
     for lang, aid in lang_map.items():
         if summary.get(lang, {}).get("solved", 0) >= 1 and aid not in earned:
             newly.append(aid)
 
     # Language half completion
-    from core.loader import load_language
-    from ui.components import ALL_LANGS
     half_map = {"python": "python_half", "sql": "sql_half", "agent_dev": "agent_half"}
     for lang, aid in half_map.items():
         if aid in earned:
             continue
-        total_problems = sum(len(t.problems) for t in load_language(lang))
-        solved = summary.get(lang, {}).get("solved", 0)
-        if total_problems > 0 and solved >= total_problems * 0.5:
+        if _half_progress(dao, lang) >= 1:
             newly.append(aid)
 
     # Multi-language
@@ -103,30 +112,42 @@ def check_achievements(dao: ProgressDAO) -> List[str]:
 
     # No mistakes
     if "no_mistakes" not in earned:
-        mistakes = dao.list_mistakes()
-        if not mistakes and total_solved >= 10:
+        if total_solved >= 10 and not _has_mistakes(summary):
             newly.append("no_mistakes")
 
     # Path milestones
     if "path_first_milestone" not in earned or "path_agent_done" not in earned or "path_pa_done" not in earned:
-        from core.paths import load_all_paths, get_milestone_topics_flat
+        from core.paths import load_all_paths, milestone_topic_keys, resolve_milestone_exercises
         from core.loader import load_language as _load_lang
         paths = load_all_paths()
+        try:
+            status_snapshot = dao.all_problems_status()
+        except AttributeError:
+            status_snapshot = None
+        lang_cache = {}
         any_milestone_done = False
         for p in paths:
             all_done = True
             for m in p.milestones:
-                topic_problems = []
-                for lang_id, topic_slug in get_milestone_topics_flat(m):
-                    for t in _load_lang(lang_id):
-                        if t.slug == topic_slug:
-                            for prob in t.problems:
-                                topic_problems.append({"lang": lang_id, "problem_id": prob.id})
-                            break
-                if not topic_problems:
+                inventory = {}
+                for lang_id, topic_slug in milestone_topic_keys(m):
+                    if lang_id not in lang_cache:
+                        lang_cache[lang_id] = {t.slug: t for t in _load_lang(lang_id)}
+                    t = lang_cache[lang_id].get(topic_slug)
+                    if t is not None:
+                        inventory[lang_id, topic_slug] = [(lang_id, prob.id) for prob in t.problems]
+                chosen, missing = resolve_milestone_exercises(m, inventory)
+                topic_problems = [{"lang": lang_id, "problem_id": pid} for lang_id, pid in chosen]
+                if not topic_problems or missing:
                     all_done = False
                     continue
-                progress = dao.milestone_progress(topic_problems)
+                if status_snapshot is not None:
+                    try:
+                        progress = dao.milestone_progress(topic_problems, status=status_snapshot)
+                    except TypeError:
+                        progress = dao.milestone_progress(topic_problems)
+                else:
+                    progress = dao.milestone_progress(topic_problems)
                 if progress["pct"] >= 1.0:
                     any_milestone_done = True
                 else:
@@ -161,7 +182,8 @@ def get_progress_summary(dao: ProgressDAO) -> Dict:
     """Return achievement progress summary."""
     earned = _get_earned(dao)
     total = len(ACHIEVEMENTS)
-    return {"earned": len(earned), "total": total, "pct": len(earned) / total if total else 0}
+    count = len(earned.intersection(_ACHIEVEMENT_MAP))
+    return {"earned": count, "total": total, "pct": count / total if total else 0}
 
 
 def get_all_with_state(dao: ProgressDAO) -> List[Dict]:
@@ -181,7 +203,11 @@ def get_all_with_state(dao: ProgressDAO) -> List[Dict]:
             results.append({"achievement": a, "state": "earned", "progress": 1.0})
             continue
 
-        pct = _estimate_progress(a, total_solved, streak, langs_with_solve, summary)
+        if a.id.endswith("_half"):
+            lang = "agent_dev" if a.id == "agent_half" else a.id.removesuffix("_half")
+            pct = _half_progress(dao, lang)
+        else:
+            pct = _estimate_progress(a, total_solved, streak, langs_with_solve, summary)
         state = "approaching" if pct >= 0.5 else "locked"
         results.append({"achievement": a, "state": state, "progress": pct})
     return results
@@ -203,7 +229,7 @@ def _estimate_progress(a, total_solved: int, streak: int, langs_count: int,
         return min(1.0, current / target) if target > 0 else 0.0
 
     lang_first = {"python_first": "python", "sql_first": "sql",
-                  "cpp_first": "cpp", "r_first": "r", "agent_first": "agent_dev"}
+                  "r_first": "r", "agent_first": "agent_dev"}
     if a.id in lang_first:
         solved = summary.get(lang_first[a.id], {}).get("solved", 0)
         return 1.0 if solved >= 1 else 0.0

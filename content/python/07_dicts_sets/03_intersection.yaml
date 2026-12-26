@@ -2,6 +2,7 @@ title: "两组数的交集"
 topic: "07_dicts_sets"
 difficulty: 2
 tags: ["set", "intersection"]
+output_spacing: fields
 statement: |
   从标准输入读两行整数（每行空格分隔），输出两组数的**交集**，按升序，空格分隔在一行。
 

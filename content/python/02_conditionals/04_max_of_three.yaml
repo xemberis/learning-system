@@ -2,6 +2,7 @@ title: "三数取最大值"
 topic: "02_conditionals"
 difficulty: 2
 tags: ["conditionals", "comparison"]
+output_spacing: numeric
 statement: |
   读入三个整数（每行一个），输出其中最大的那个。
 starter_code: |

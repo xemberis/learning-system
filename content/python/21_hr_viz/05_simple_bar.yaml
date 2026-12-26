@@ -2,6 +2,7 @@ title: "画一个最简柱状图"
 topic: "21_hr_viz"
 difficulty: 1
 tags: ["matplotlib", "bar", "basics"]
+output_spacing: fields
 statement: |
   用 matplotlib 画一个柱状图，展示 3 个水果的数量：
   - 苹果: 5

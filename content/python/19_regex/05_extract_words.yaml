@@ -2,6 +2,7 @@ title: "提取单词数"
 topic: "19_regex"
 difficulty: 1
 tags: ["regex", "word-boundary"]
+output_spacing: numeric
 statement: |
   从输入读一行英文（含标点），用 `re.findall(r'\w+', ...)` 提取所有单词，输出**单词数**。
 

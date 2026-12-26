@@ -2,6 +2,7 @@ title: "生成器表达式求平方和"
 topic: "18_generators_iter"
 difficulty: 1
 tags: ["generator-expression"]
+output_spacing: numeric
 statement: |
   从输入读 n。用 **生成器表达式**（不是列表推导式）算 `1² + 2² + ... + n²`。
 

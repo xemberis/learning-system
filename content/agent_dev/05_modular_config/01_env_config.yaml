@@ -3,17 +3,22 @@ topic: "05_modular_config"
 difficulty: 2
 tags: ["config", "env"]
 statement: |
-  代码里写死了 API_KEY="sk-DEMO-12345"。请改成读环境变量 `MY_API_KEY`，
-  题目已 `os.environ['MY_API_KEY'] = 'sk-DEMO-12345'` 模拟环境，让你 print 读到的值。
+  代码里写死了一个演示用的 API key。请改成读取环境变量 `MY_API_KEY`，打印读到的原值。
+  保留下方第一处环境变量赋值。判题用输入模拟不同的环境配置，所有输入都是演示字符串。
 starter_code: |
   import os
-  os.environ['MY_API_KEY'] = 'sk-DEMO-12345'  # 模拟 .env
+  os.environ['MY_API_KEY'] = input()  # 模拟不同的 .env 配置
 
   # 改下面这行——用 os.environ 读取，不要硬编码
   api_key = "sk-DEMO-12345"
   print(api_key)
 expected_output: |
   sk-DEMO-12345
+tests:
+  - stdin: "sk-DEMO-12345\n"
+    expected_output: "sk-DEMO-12345"
+  - stdin: "sk-DEMO-67890\n"
+    expected_output: "sk-DEMO-67890"
 hints:
   - "api_key = os.environ['MY_API_KEY']"
   - "更安全：os.environ.get('MY_API_KEY', '默认值')"

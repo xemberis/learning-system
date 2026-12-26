@@ -2,11 +2,12 @@ title: "线性回归系数"
 topic: "14_sklearn_intro"
 difficulty: 2
 tags: ["sklearn", "linear-regression"]
+output_spacing: numeric
 statement: |
   工资 X [[5000],[8000],[6500],[12000],[9000]] 预测绩效 y [70,88,75,95,82]。
   训练线性回归，输出**斜率 coef**（保留 4 位小数）。
 
-  应约 0.0036。
+  应约 0.0035。
 starter_code: |
   import numpy as np
   from sklearn.linear_model import LinearRegression

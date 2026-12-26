@@ -46,7 +46,7 @@ def audit():
             for p in topic.problems:
                 if not p.statement.strip():
                     errors.append(f"[{p.id}] Missing statement")
-                if not p.starter_code.strip() and p.judge_mode != "ai_open":
+                if not p.starter_code.strip() and p.judge_mode not in ("ai_open", "self_check"):
                     warnings.append(f"[{p.id}] Missing starter_code")
                 if p.difficulty < 1 or p.difficulty > 5:
                     errors.append(f"[{p.id}] difficulty={p.difficulty} out of 1-5 range")
@@ -57,9 +57,9 @@ def audit():
                     else:
                         if p.expected_output is None and not p.tests:
                             errors.append(f"[{p.id}] run-mode problem without expected_output or tests")
-                elif p.judge_mode == "ai_open":
+                elif p.judge_mode in ("ai_open", "self_check"):
                     if not p.rubric:
-                        errors.append(f"[{p.id}] ai_open problem without rubric")
+                        errors.append(f"[{p.id}] {p.judge_mode} problem without rubric")
 
             if len(difficulties) >= 3:
                 if max(difficulties) == min(difficulties):

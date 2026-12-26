@@ -71,6 +71,16 @@ WHERE 里能用的比较运算符：
 SELECT * FROM students WHERE name = 'Alice';
 ```
 
+## ORDER BY 决定行的顺序
+
+题目要求按某一列排序时，在 `WHERE` 条件之后写 `ORDER BY`。省略排序时，数据库不保证每次返回的行序相同。
+
+```sql
+SELECT name FROM students WHERE score >= 90 ORDER BY id ASC;
+```
+
+`ASC` 表示升序，可以省略。要按分数从高到低排列，就写 `ORDER BY score DESC`。如果还要限制行数，把 `LIMIT` 写在排序后面。
+
 ## 几个新手要知道的细节
 
 1. **关键字大小写不敏感**：`SELECT` 和 `select` 一样能跑。但**约定**关键字大写，让查询更易读
@@ -86,4 +96,4 @@ SELECT * FROM students WHERE name = 'Alice';
 
 ## 开始练习
 
-下面两道题：先把全表查出来，再用 WHERE 筛出 80 分以上的同学姓名。做完之后你就掌握了 SQL 最常用的 80% 操作。
+先查出全表，再用 WHERE 筛选符合要求的同学。最后练习组合条件、排序和限制行数。

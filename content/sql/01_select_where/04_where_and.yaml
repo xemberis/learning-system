@@ -3,16 +3,18 @@ topic: "01_select_where"
 difficulty: 2
 tags: ["where", "and", "like"]
 statement: |
-  查询 `students` 表中 `score BETWEEN 80 AND 95` 且 `name LIKE '%a%'` 的行，返回所有列。
+  查询 `students` 表中 `score BETWEEN 80 AND 95` 且 `name LIKE '%a%'` 的行，按表中列顺序返回所有列。结果行顺序不限。
 starter_code: |
   -- SELECT * FROM students WHERE ...
 setup_sql: |
   CREATE TABLE students (id INTEGER, name TEXT, score INTEGER);
-  INSERT INTO students VALUES (1,'Alice',92),(2,'Bob',87),(3,'Cathy',75),(4,'David',60),(5,'Eve',95);
+  INSERT INTO students VALUES (6,'Aaron',80),(1,'Alice',92),(2,'Bob',87),(3,'Cathy',75),(4,'David',60),(5,'Eve',95),(7,'Lana',95),(8,'Zara',96);
 expected_rows:
   - [1, "Alice", 92]
-  - [2, "Bob", 87]
+  - [6, "Aaron", 80]
+  - [7, "Lana", 95]
+sql_order: unordered
 hints:
   - "BETWEEN 80 AND 95 是闭区间（含两端）"
   - "LIKE '%a%' 匹配名字里任意位置含 a 的行"
-  - "两个条件用 AND 连接；Cathy 75 不满足 BETWEEN 会被过滤"
+  - "AND 要求同时满足两个条件。Cathy 只有 75 分，Bob 的名字里没有 a。"

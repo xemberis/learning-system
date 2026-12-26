@@ -4,7 +4,7 @@ difficulty: 1
 tags: ["select", "starter"]
 statement: |
   请把 `students` 表的所有行所有列都查出来。
-  期望按 id 顺序返回 5 行。
+  期望按 id 升序返回 5 行。
 starter_code: |
   -- 在下面写你的 SQL
 
@@ -20,4 +20,4 @@ expected_rows:
 hints:
   - "SELECT * 表示要全部列"
   - "FROM students 指明从哪张表查"
-  - "句末写不写分号都行"
+  - "在查询末尾加 ORDER BY id，默认就是升序"

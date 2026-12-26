@@ -2,6 +2,7 @@ title: "找一组数里的最大值"
 topic: "03_loops"
 difficulty: 3
 tags: ["for", "compare", "input"]
+output_spacing: numeric
 statement: |
   从标准输入读两行：
   - 第 1 行是一个整数 `N`，表示总共有几个数

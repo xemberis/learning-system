@@ -1,0 +1,62 @@
+title: "AI 产品开发与质量验收"
+subtitle: "第一批试学 · 验收作答提交，设计主观题评分标准"
+icon: "🧪"
+estimated_hours: 5
+
+milestones:
+  - id: api_json
+    title: "API 与 JSON"
+    description: "从作答请求追踪到评分结果。练习区分有效零分与未评分，处理暂时失败，并为接口设计测试。A08 可当日预演，通过前七题满 48 小时后可更换材料正式复测。"
+    estimated_hours: 2
+    problem_ids:
+      - agent_dev/14_api_json/a01
+      - agent_dev/14_api_json/a02
+      - agent_dev/14_api_json/a03
+      - agent_dev/14_api_json/a04
+      - agent_dev/14_api_json/a05
+      - agent_dev/14_api_json/a06
+      - agent_dev/14_api_json/a07
+      - agent_dev/14_api_json/a08
+
+  - id: retry_review
+    title: "验收重复提交"
+    description: "查明重复计分的原因，验证同一作答重试十次只计一次，内容相同的新作答仍能正常记录。B05 可当日预演，通过前四题满 48 小时后可正式复测。"
+    prereqs: [api_json]
+    estimated_hours: 1.5
+    problem_ids:
+      - agent_dev/15_retry_review/b01
+      - agent_dev/15_retry_review/b02
+      - agent_dev/15_retry_review/b03
+      - agent_dev/15_retry_review/b04
+      - agent_dev/15_retry_review/b05
+
+  - id: scoring_rubric
+    title: "设计评分量规"
+    description: "练习拟定部分分与锚定答案，处理评分分歧。E09 可当日预演，通过 E05～E08 满 48 小时后可用新材料检验评分标准。"
+    estimated_hours: 1.5
+    problem_ids:
+      - agent_dev/16_scoring_rubric/e05
+      - agent_dev/16_scoring_rubric/e06
+      - agent_dev/16_scoring_rubric/e07
+      - agent_dev/16_scoring_rubric/e08
+      - agent_dev/16_scoring_rubric/e09
+
+optional_problem_ids:
+  - python/04_functions/05_average
+  - python/08_files_exceptions/02_try_div
+  - python/10_pandas_filter_group/02_groupby_mean
+  - python/10_pandas_filter_group/05_agg_multi
+  - python/24_real_world_data/01_missing
+  - python/24_real_world_data/02_dedup
+  - sql/04_joins/02_left_join_null
+  - sql/04_joins/05_join_groupby
+  - sql/06_window_functions/04_lag
+  - sql/10_date_funcs/03_julianday_diff
+  - sql/11_null_handling/04_count_compare
+  - sql/12_people_analytics/05_turnover_by_dept
+  - agent_dev/01_git_basics/05_revert
+  - agent_dev/04_review_agent/01_fake_test
+  - agent_dev/07_write_spec/02_api_spec
+  - agent_dev/08_read_code/04_silent_error
+  - agent_dev/08_review_pr/01_spot_missing_test
+  - agent_dev/11_real_tasks/06_emergency_rollback

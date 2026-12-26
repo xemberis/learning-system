@@ -32,8 +32,8 @@ def test_all_paths_load():
     # 增删 content/paths/*.yaml 必须有意改这里，并同步 README:52
     # （README 侧对账见 tests/test_readme_reconcile.py，同族的代码侧等值副本另见
     # tests/test_paths_order_consistency.py 的 test_覆盖全部path）。
-    assert len(paths) == 6, (
-        f"学习路径条数漂移（本桩钉 6，现值 {len(paths)}）：{[p.id for p in paths]} "
+    assert len(paths) == 7, (
+        f"学习路径条数漂移（本桩钉 7，现值 {len(paths)}）：{[p.id for p in paths]} "
         "—— 有意变更请同步改这里 + README:52 + tests/test_readme_reconcile.py")
     names = [p.id for p in paths]
     assert "agent_mastery" in names
@@ -61,3 +61,28 @@ def test_milestone_progress_partial():
     assert progress["solved"] == 1
     assert progress["pct"] == 0.5
     dao.close()
+
+
+def test_path_refresh_and_corruption_isolation(tmp_path, monkeypatch):
+    import os
+    from core import paths
+    monkeypatch.setattr(paths, "_PATHS_DIR", str(tmp_path))
+    path = tmp_path / "intro.yaml"
+    path.write_text("title: Test\nmilestones: []\n", encoding="utf-8")
+    stamp = path.stat()
+    assert load_path("intro").title == "Test"
+    path.write_text("title: Updated\nmilestones: []\n", encoding="utf-8")
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert load_path("intro").title == "Updated"
+    for n, invalid in enumerate([
+        b"\xff", b"[broken", b"title: Demo\nmilestones: [1]",
+        b"title: Demo\nmilestones: [{title: First,topics: [invalid]}]",
+        b"title: Demo\nmilestones: [{title: A,id: dupe}, {title: B,id: dupe}]",
+    ]):
+        (tmp_path / f"bad{n}.yaml").write_bytes(invalid)
+    assert [p.title for p in load_all_paths()] == ["Updated"]
+    assert load_path("../intro") is None
+    path.unlink()
+    assert load_path("intro") is None
+    (tmp_path / "bad0.yaml").write_text("title: Restored\nmilestones: []\n", encoding="utf-8")
+    assert [p.title for p in load_all_paths()] == ["Restored"]

@@ -79,7 +79,16 @@ def _claims_on(root: Path):
         ms = d["milestones"]
         checked.append(Path(yml).name)
         for i, m in enumerate(ms, 1):
-            n = sum(per_topic(t, root) for t in m["topics"])
+            topics = set(m.get("topics", []))
+            n = sum(per_topic(t, root) for t in topics)
+            for pid in set(m.get("problem_ids", [])):
+                lang, slug, name = pid.split("/")
+                if not (root / lang / slug / (name + ".yaml")).is_file() or not any(
+                    p.id == pid for t in load_language(lang) if t.slug == slug for p in t.problems
+                ):
+                    violations.append(f"P5 {Path(yml).name}: 精选题缺失 {pid}")
+                elif f"{lang}/{slug}" not in topics:
+                    n += 1
             for fld, val in _milestone_fields(m):
                 # P2 空缺承诺
                 if GAP.search(val) and n > 0:
@@ -93,7 +102,7 @@ def _claims_on(root: Path):
             violations.append(f"P4 {Path(yml).name}: 顶层工时 {total} != 里程碑合计 {ms_sum}")
         # P5 被引专题非空
         for m in ms:
-            for t in m["topics"]:
+            for t in m.get("topics", []):
                 if per_topic(t, root) <= 0:
                     violations.append(f"P5 {Path(yml).name}: 被引专题无题 {t}")
     return violations, checked
@@ -134,7 +143,7 @@ def test_变异自证_tmp副本_GAP承诺改出后_P2_转红(tmp_path):
     for yml in glob.glob(str(PATHS_DIR / "*.yaml")):
         d = yaml.safe_load(Path(yml).read_text(encoding="utf-8"))
         for m in d["milestones"]:
-            for t in m["topics"]:
+            for t in set(m.get("topics", [])) | {p.rsplit("/", 1)[0] for p in m.get("problem_ids", [])}:
                 lang, topic = _split(t)
                 dst = src_root / lang / topic
                 if not dst.exists():

@@ -285,7 +285,7 @@ def test_render_dashboard_total_attempts_zero_走空状态(monkeypatch):
 
 
 def test_render_dashboard_import_坏json_走错误提示不清库(monkeypatch):
-    """:230->250 分支——导入坏 JSON → import_json 抛错 → render_error_notice，DAO 未清。"""
+    """导入无效 JSON 时给出文件位置，保留已有进度和缓存。"""
     dao = MagicMock()
     dao.total_attempts.return_value = 1
     dao.daily_streak.return_value = 1
@@ -315,10 +315,7 @@ def test_render_dashboard_import_坏json_走错误提示不清库(monkeypatch):
     notices = []
     monkeypatch.setattr(dashboard_page, "render_error_notice",
                         lambda title, **kw: notices.append((title, kw)))
-    import core.data_portability as _dp
-    monkeypatch.setattr(_dp, "import_json",
-                        lambda dao_, raw: (_ for _ in ()).throw(ValueError("坏 JSON：缺少 attempts 键")))
     dashboard_page.render_dashboard()
     assert notices and "导入失败" in notices[0][0], "坏 JSON 应触发导入失败提示"
-    assert "坏 JSON" in notices[0][1]["reason"], "提示应携带异常原因"
+    assert "第 1 行第 1 列" in notices[0][1]["reason"], "提示应携带解析错误位置"
     dao._clear_memo.assert_not_called(), "失败导入不得清缓存"

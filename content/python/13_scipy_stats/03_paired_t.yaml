@@ -2,14 +2,15 @@ title: "配对样本 t 检验"
 topic: "13_scipy_stats"
 difficulty: 2
 tags: ["scipy", "ttest_rel"]
+output_spacing: numeric
 statement: |
   同一批人培训前后的分数：
   - 培训前 [60, 65, 70, 55, 68]
   - 培训后 [75, 78, 82, 70, 80]
 
-  用配对 t 检验（`ttest_rel`）看培训是否带来显著提升，输出 p 值（4 位小数）。
+  用配对 t 检验（`ttest_rel`）做双侧检验，比较培训前后的均值，输出 p 值（4 位小数）。
 
-  应该是 0.0001（高度显著）。
+  实际 p 值约为 0.000039，保留四位小数显示为 0.0000，实际值仍大于零。
 starter_code: |
   from scipy import stats
 

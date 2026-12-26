@@ -2,6 +2,7 @@ title: "简单线性回归"
 topic: "22_statsmodels"
 difficulty: 3
 tags: ["statsmodels", "ols", "regression"]
+output_spacing: structured
 statement: |
   用 statsmodels 对以下数据做简单线性回归：
 
@@ -22,7 +23,7 @@ starter_code: |
 
   # 加常数项并拟合
 expected_output: |
-  截距: 0.44
+  截距: 0.42
   斜率: 0.38
 hints:
   - "sm.add_constant(X) 给 X 加截距列"

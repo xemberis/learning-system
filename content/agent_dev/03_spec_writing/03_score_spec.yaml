@@ -1,4 +1,5 @@
 title: "Spec 评分"
+output_spacing: numeric
 topic: "03_spec_writing"
 difficulty: 2
 tags: ["spec", "score"]

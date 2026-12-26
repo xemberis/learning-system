@@ -6,6 +6,7 @@ statement: |
   给每个学生加一列 `class_avg`（其所在班的平均分）。输出 `name class score class_avg` 四列，按 id 升序。
 
   A 班均值 (92+75+95)/3=87.33；B 班 (87+60)/2=73.5。
+  这里 87.33 是近似值，查询中请保留均值的完整精度。
 starter_code: |
   -- AVG(score) OVER (PARTITION BY class)
 

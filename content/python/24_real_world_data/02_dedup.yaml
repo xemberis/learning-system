@@ -2,30 +2,38 @@ title: "去掉重复提交的问卷"
 topic: "24_real_world_data"
 difficulty: 2
 tags: ["pandas", "duplicates", "real-data"]
+output_spacing: numeric
 statement: |
-  有人把同一份问卷**提交了两次**（整行一模一样的重复）。
-
-  请去掉**完全重复**的行，然后输出**剩下多少行**（一个数字）。
+  每组输入是一份带表头的问卷 CSV。只有所有字段都相同的行才属于重复提交。同一个员工在不同日期提交、填写内容不同的记录均须保留。
+  读取标准输入，对整行去重，只输出保留的记录数。表头不计入记录数，有缺失单元格的记录仍可能有效。
 starter_code: |
   import io
+  import sys
   import pandas as pd
 
-  DATA = """emp_id,name,department,engagement,tenure_months,submit_date
-  1001,Alice,Sales,4,18,2026-05-01
-  1002,Bob,sales ,5,7,2026-05-01
-  1003,Cathy,Engineering,,32,2026-05-02
-  1004,David, Engineering,3,5,2026-05-02
-  1005,Eve,HR,5,48,2026-05-03
-  1006,Frank,hr,2,3,2026-05-03
-  1007,Grace,Sales,4,,2026-05-04
-  1002,Bob,sales ,5,7,2026-05-01
-  1008,Heidi,Engineering,1,14,2026-05-05"""
-
-  df = pd.read_csv(io.StringIO(DATA))
-  # 在下面写代码：去掉完全重复的行，print 剩余行数
-expected_output: |
-  8
+  df = pd.read_csv(io.StringIO(sys.stdin.read()))
+  # 对整行去重，并输出保留的记录数
+expected_output: "3"
+tests:
+  - stdin: |
+      emp_id,department,engagement,submit_date
+      1001,Sales,4,2026-05-01
+      1002,HR,5,2026-05-02
+      1002,HR,5,2026-05-02
+      1003,HR,3,2026-05-02
+    expected_output: "3"
+  - stdin: |
+      emp_id,department,engagement,submit_date
+      1001,Sales,4,2026-05-01
+      1001,Sales,4,2026-05-02
+      1001,Sales,2,2026-05-02
+      1001,Sales,2,2026-05-02
+      1002,HR,,2026-05-01
+      1002,HR,,2026-05-01
+    expected_output: "4"
+  - stdin: |
+      emp_id,department,engagement,submit_date
+    expected_output: "0"
 hints:
-  - "df.drop_duplicates() 会去掉完全重复的整行"
-  - "len(...) 数行数"
-  - "print(len(df.drop_duplicates()))"
+  - "DataFrame 的 drop_duplicates() 默认比较全部列。"
+  - "处理后用 len() 得到不含表头的记录数。"

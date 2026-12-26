@@ -2,6 +2,7 @@ title: "写 Excel 后再读"
 topic: "12_io_excel"
 difficulty: 2
 tags: ["excel"]
+output_spacing: numeric
 statement: |
   把 DataFrame 写到 `out.xlsx`（默认 Sheet1），再读出来输出**列数**（应为 2）。
 starter_code: |

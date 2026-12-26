@@ -2,6 +2,7 @@ title: "平方列表（列表推导）"
 topic: "05_lists"
 difficulty: 2
 tags: ["list-comprehension"]
+output_spacing: fields
 statement: |
   从标准输入读一个正整数 `N`，**用列表推导式**生成 `[1², 2², 3², ..., N²]`，
   然后输出（用空格分隔）。

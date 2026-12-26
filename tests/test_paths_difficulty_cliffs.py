@@ -30,11 +30,11 @@ def milestone_means(pid: str, content_root: Path = None) -> list:
     means = []
     for m in d["milestones"]:
         vals = []
-        for t in m["topics"]:
-            lang, _, slug = t.partition("/")
-            for f in glob.glob(str(root / lang / slug / "*.yaml")):
-                q = yaml.safe_load(Path(f).read_text(encoding="utf-8"))
-                vals.append(int(q.get("difficulty", 1)))
+        files = {f for t in m.get("topics", []) for f in (root / t).glob("*.yaml")}
+        files.update(root / (p + ".yaml") for p in m.get("problem_ids", []))
+        for f in files:
+            q = yaml.safe_load(f.read_text(encoding="utf-8"))
+            vals.append(int(q.get("difficulty", 1)))
         means.append(sum(vals) / len(vals) if vals else None)
     return means
 
@@ -71,6 +71,6 @@ def test_断崖平台计数在现值分布区间内():
         c, p = cliff_plateau_counts(milestone_means(pid))
         total_cliffs += c
         total_plateaus += p
-    assert paths == 6, f"path 数应为 6，实得 {paths}"
+    assert paths == 7, f"path 数应为 7，实得 {paths}"
     assert total_cliffs >= 1, f"全路径断崖计数 {total_cliffs} 低于现值下限 1（l1028-05：quick_stats 0 + agent_mastery 1）"
     assert total_plateaus >= 3, f"全路径平台计数 {total_plateaus} 低于现值下限 3（agent_mastery 段）"

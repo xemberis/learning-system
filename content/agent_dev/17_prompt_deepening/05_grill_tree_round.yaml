@@ -1,0 +1,35 @@
+title: "从决策树抽出第 1 轮 Frontier 问题"
+topic: "17_prompt_deepening"
+difficulty: 4
+tags: ["agent_dev", "grilling", "frontier", "self_check"]
+judge_mode: "self_check"
+hints:
+  - "先剔除能直接查仓库确认的事实题，再剔除依赖其他未决问题的下游题。"
+  - "只把前置已就绪且互不依赖的顶层决策放入第 1 轮，并附上推荐默认项。"
+statement: |
+  你要给本地工具新增“数据导出”功能，AI 梳理出 5 个待确认项：
+  - A：当前项目用的是 SQLite 还是 PostgreSQL？（仓库里已有 `core/db.py`）
+  - B：导出格式优先支持 JSON 还是 CSV？
+  - C：如果选 CSV，多值标签列用逗号拼接还是拆成多行？
+  - D：导出时是否需要自动剔除敏感字段（如本地绝对路径、API 密钥）？
+  - E：如果选 JSON，是否需要把版本号写入顶层 `schema_version`？
+
+  按 Matt Pocock 的 **Frontier 分轮决策树** 原则，第 1 轮应该把哪几题发给用户？请说明剔除其余题目的理由，并给第 1 轮每题写出推荐默认项。
+starter_code: ""
+checkpoint:
+  options:
+    - "第 1 轮问 A、B、C、D、E 全部 5 题，一次问完最省事"
+    - "第 1 轮只问 B 和 D；A 自己查代码，C 和 E 依赖 B 的结论留到第 2 轮"
+    - "第 1 轮只问 A，等用户答完再逐个问 B、C、D、E"
+  correct: 1
+rubric:
+  - "正确识别第 1 轮 Frontier 仅为 B 和 D，并为两者给出清晰推荐默认项"
+  - "指出 A 属于仓库可查事实（应由 Agent 自己读 core/db.py，绝不问人）"
+  - "指出 C 依赖 B=CSV、E 依赖 B=JSON，属于下游分支，应留到第 2 轮"
+reference_answer: |
+  选第 2 项：
+  - **剔除 A**：直接读 `core/db.py` 即可确认，不消耗人类注意力；
+  - **剔除 C、E**：均以 B 的选择为前提，提前问会产生一半无效问题，留待第 2 轮按 B 的结果展开；
+  - **第 1 轮 Frontier（B + D）**：
+    - Q1（B）：优先 JSON（推荐：保嵌套结构且便于版本演进与导入还原）；
+    - Q2（D）：默认剔除敏感字段（推荐：导出文件可能跨机传输，安全优先）。

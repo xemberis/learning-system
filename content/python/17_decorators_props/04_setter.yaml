@@ -2,6 +2,7 @@ title: "@property + setter（验证）"
 topic: "17_decorators_props"
 difficulty: 3
 tags: ["property", "setter"]
+output_spacing: numeric
 statement: |
   Temperature 类只能存 ≥ -273.15 的摄氏度。
   请补全 setter——传入小于 -273.15 时 raise ValueError；否则正常存。

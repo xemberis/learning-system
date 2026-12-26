@@ -2,6 +2,7 @@ title: "yield from 合并多个序列"
 topic: "18_generators_iter"
 difficulty: 2
 tags: ["yield-from"]
+output_spacing: fields
 statement: |
   写生成器 `chain` 接收多个列表参数，**用 yield from** 依次产出所有元素。
 

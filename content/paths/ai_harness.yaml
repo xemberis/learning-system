@@ -1,0 +1,36 @@
+title: "AI 工程化与 Harness 实战"
+subtitle: "吸收 Matt Pocock × 土豆姐核心思想：从需求深化、垂直切片到确定性护栏"
+icon: "🛠️"
+estimated_hours: 6
+
+milestones:
+  - id: h1
+    title: "需求重构与深度追问"
+    description: "用行家术语替代外行口语，用深度四问压深任务，用 Frontier 决策树和词汇表消除对齐摩擦"
+    topics:
+      - "agent_dev/17_prompt_deepening"
+    estimated_hours: 2
+    graduation_project: "选一个真实想法，完成一次 Reframe 术语重构 + Sharpen 四问压深 + 1 页 GLOSSARY.md"
+
+  - id: h2
+    title: "垂直切片、测试接缝与深模块"
+    description: "用示踪弹垂直切片与 Expand–Contract 取代水平拆单，消灭假测试与浅模块，落地双轴实证审查"
+    topics:
+      - "agent_dev/18_vertical_slice_tdd"
+    estimated_hours: 2
+    prereqs: ["h1"]
+    graduation_project: "把一个中大型需求拆成带依赖边的垂直示踪弹工单，并为关键 Seam 写出反自证测试"
+
+  - id: h3
+    title: "Harness 工程、规则瘦身与实证排障"
+    description: "按 Poteto 倒置信任金字塔把重复纠错下沉到代码，给规则瘦身并建立 2 秒复现环与项目级自证闭环"
+    topics:
+      - "agent_dev/19_harness_and_verify"
+    estimated_hours: 2
+    prereqs: ["h2"]
+    graduation_project: "审计一份真实项目的规则与测试护栏，把至少 1 条重复文本下沉为确定性检查并验证变红"
+
+optional_problem_ids:
+  - agent_dev/04_review_agent/01_fake_test
+  - agent_dev/09_decompose/01_split_login
+  - agent_dev/10_debug_logs/02_layer_diagnosis

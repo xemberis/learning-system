@@ -31,7 +31,7 @@ group_b = [72, 68, 75, 82, 70]
 t_stat, p_value = stats.ttest_ind(group_a, group_b)
 
 print(f"t={t_stat:.3f}, p={p_value:.4f}")
-# t=4.218, p=0.0030 → p<0.05 显著差异
+# t=3.714, p=0.0059 → p<0.05 显著差异
 ```
 
 `ttest_ind`：独立样本 t 检验（两组独立的数据）；

@@ -2,6 +2,7 @@ title: "写 csv 后读出"
 topic: "12_io_excel"
 difficulty: 1
 tags: ["csv", "io"]
+output_spacing: numeric
 statement: |
   把 DataFrame 写到 `data.csv`（不要 index 列），然后读出来输出**行数**。
 

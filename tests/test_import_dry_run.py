@@ -9,40 +9,28 @@
   ③ 有牙自检（负控）：六个面各自的坏样本必须**全被点亮**，并钉住一条
      "正常数据不得被报成缺陷"的反假阳性（learning_events 的 NULL 是设计，见脚本注释）。
 
-全程只用 `tmp_path` 上的临时库；生产库 `data/progress.db` 只以 mode=ro 被读，零写。
+全程只用 tmp_path 上的临时库。SQLite 只读连接也可能更新 WAL 共享内存。
 复跑：PYTHONIOENCODING=utf-8 python -m pytest tests/test_import_dry_run.py -q
 """
 import hashlib
 import json
 import sqlite3
-from pathlib import Path
 
 import pytest
 
+from core.progress import ProgressDAO
 from scripts.import_dry_run import (
-    BUSINESS_KEYS, ROOT, assert_write_refused, db_fingerprint, inspect_payload,
+    BUSINESS_KEYS, assert_write_refused, db_fingerprint, inspect_payload,
     open_ro, self_export_payload,
 )
 
 
 @pytest.fixture
 def tmp_db(tmp_path):
-    """在临时目录里造一个与生产库同构的库（结构从真库的 schema 现取，不抄字面量）。"""
-    prod = ROOT / "data" / "progress.db"
-    if not prod.exists():
-        # l1114：真库是用户学习数据（gitignore 口径正确），CI 裸环境无库——
-        # 按"结构从真库现取"的设计该测试属本机集成测试，口径化跳过。
-        pytest.skip("真库 data/progress.db 不存在（CI 裸环境跳过，l1114）")
-    src = sqlite3.connect(f"file:{prod.as_posix()}?mode=ro", uri=True)
-    try:
-        ddl = "".join(r[0] + ";\n" for r in src.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND sql IS NOT NULL "
-            "AND name != 'sqlite_sequence'"))   # 内部表不能自建，executescript 会当场拒
-    finally:
-        src.close()
+    """用正式建库逻辑初始化独立临时库，不连接学习者的个人库。"""
     path = tmp_path / "dry.db"
+    ProgressDAO(str(path)).close()
     con = sqlite3.connect(str(path))
-    con.executescript(ddl)
     con.execute("INSERT INTO attempts (lang,problem_id,code,passed,ts) "
                 "VALUES ('python','python/01_x/01_a','print(1)',1,'2026-01-01 00:00:00')")
     con.execute("INSERT INTO problems_status (lang,problem_id,status,last_attempt_ts) "
@@ -200,11 +188,9 @@ def test_体检全程不改库_三值逐位不变(tmp_db):
                for v in rep["merge"].values()) > 0
 
 
-def test_真库只读面_不动生产库一字():
-    """对**真** data/progress.db 跑一次完整体检，前后 sha256 必须逐位相同。"""
-    prod = ROOT / "data" / "progress.db"
-    if not prod.is_file():
-        pytest.skip("生产库不在盘上（全新检出），本例无从取证")
+def test_完整体检不改动源库(tmp_db):
+    """在有作答和复习数据的应用库中执行完整体检，验证指纹与修改时间。"""
+    prod = tmp_db
     before = hashlib.sha256(prod.read_bytes()).hexdigest()
     mtime_ns = prod.stat().st_mtime_ns
     con = open_ro(prod)
@@ -216,7 +202,7 @@ def test_真库只读面_不动生产库一字():
         con.close()
     assert hashlib.sha256(prod.read_bytes()).hexdigest() == before
     assert prod.stat().st_mtime_ns == mtime_ns, "只读连接把 mtime 刷了——本例口径失效"
-    assert rep["merge"], "真库都没扫出行来，说明载荷构造有问题"
+    assert rep["merge"]["attempts"]["already_present"] == 1
 
 
 def test_业务键覆盖每张被检表():

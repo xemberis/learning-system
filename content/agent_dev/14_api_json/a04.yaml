@@ -1,0 +1,42 @@
+title: "A04 · 修复嵌套评分解析"
+topic: "14_api_json"
+difficulty: 2
+tags: ["本机试学","A04","代码实操"]
+judge_mode: "run"
+hints: ["取下一层前检查类型，不要用 or 代替缺失判断。"]
+statement: |
+  每行是一个 JSON 对象。仅当 result 是对象且 score 为 0～4 的整数时输出该分数，否则输出 MISSING。布尔值不算整数。
+  
+  例如输入 `{"result":{"score":3}}` 时输出 `3`。修复下方代码，使缺字段、空对象和零分均正确。
+starter_code: |
+  import json
+  payload = json.loads(input())
+  score = payload["result"]["score"]
+  print(score or "MISSING")
+expected_output: "3"
+tests:
+  - stdin: "{\"result\":{\"score\":3}}\n"
+    expected_output: "3"
+  - stdin: "{\"result\":{\"score\":0}}\n"
+    expected_output: "0"
+  - stdin: "{}\n"
+    expected_output: "MISSING"
+  - stdin: "{\"result\":null}\n"
+    expected_output: "MISSING"
+  - stdin: "{\"result\":{\"score\":false}}\n"
+    expected_output: "MISSING"
+  - stdin: "{\"result\":{\"score\":5}}\n"
+    expected_output: "MISSING"
+  - stdin: "{\"result\":{}}\n"
+    expected_output: "MISSING"
+  - stdin: "{\"result\":[]}\n"
+    expected_output: "MISSING"
+  - stdin: "{\"result\":{\"score\":3.0}}\n"
+    expected_output: "MISSING"
+  - stdin: "{\"result\":{\"score\":\"3\"}}\n"
+    expected_output: "MISSING"
+reference_answer: |
+  import json
+  result = json.loads(input()).get("result")
+  score = result.get("score") if isinstance(result, dict) else None
+  print(score if type(score) is int and 0 <= score <= 4 else "MISSING")

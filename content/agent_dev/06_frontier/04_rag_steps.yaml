@@ -3,7 +3,7 @@ topic: "06_frontier"
 difficulty: 2
 tags: ["frontier", "rag"]
 statement: |
-  RAG（检索增强生成）的三个核心步骤，按**执行顺序**输出（小写英文，空格分隔）。
+  按**执行顺序**输出本节讲到的向量检索式 RAG 的三个步骤（小写英文，空格分隔，动词或对应的动作名词均可）。
 
   期望：`embed retrieve generate`。
 starter_code: |

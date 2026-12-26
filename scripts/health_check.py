@@ -1,13 +1,12 @@
 """Quick environment probe for the learning system.
 
-Checks: Python version, sqlite3, llm_call.py, g++ (C++), Rscript (R).
+Checks: Python version, sqlite3, llm_call.py, Rscript (R).
 Prints ASCII-only output (Windows GBK consoles cannot render emoji).
 """
 import os
 import argparse
 import sys
 import shutil
-import subprocess
 from pathlib import Path
 
 
@@ -55,14 +54,10 @@ def main(argv=None) -> int:
 
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     try:
-        from core.runners.cpp_runner import CppRunner
         from core.runners.r_runner import RRunner
-        gpp = CppRunner()._resolve_compiler()
         rscript = RRunner()._resolve_rscript()
     except Exception:
-        gpp = shutil.which("g++")
         rscript = shutil.which("Rscript")
-    _check("g++ (for C++)", bool(gpp), gpp or "install MinGW and add to PATH to enable C++ problems")
     _check("Rscript (for R)", bool(rscript), rscript or "install R and add bin/ to PATH to enable R problems")
 
     try:
@@ -92,7 +87,7 @@ def main(argv=None) -> int:
     _check("runner security mode", True, f"{mode}" + (" (PUBLIC - code execution DISABLED)" if public else " (local - code execution enabled)"))
 
     print("-" * 40)
-    print("Tip: missing g++/Rscript only blocks the corresponding language; Python and SQL still work.")
+    print("Tip: missing Rscript only blocks R execution; Python and SQL still work.")
     if not public:
         print("Security: running in LOCAL mode. DO NOT expose to public network.")
         print("          Set RUNNER_SECURITY_MODE=public to disable code execution.")

@@ -3,9 +3,9 @@ topic: "01_git_basics"
 difficulty: 1
 tags: ["git", "log"]
 statement: |
-  你想看历史，每个 commit 一行。请输出对应命令。
+  你想看历史，每个 commit 一行，包含短哈希和提交标题。请输出对应命令。
 
-  期望：`git log --oneline`。
+  可以用 `git log --oneline`，也可以分别指定等价的格式和短哈希选项。
 starter_code: |
   command = "..."
   print(command)

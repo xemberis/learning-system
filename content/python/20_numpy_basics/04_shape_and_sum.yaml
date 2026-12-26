@@ -2,6 +2,7 @@ title: "数组形状与总量"
 topic: "20_numpy_basics"
 difficulty: 2
 tags: ["numpy", "shape", "sum"]
+output_spacing: structured
 statement: |
   仓库盘点的库存数组 `stock = np.array([12, 7, 0, 25, 3])`（5 个货位，0 表示该货位已空）。
   打印它的形状与总件数，格式为：

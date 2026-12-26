@@ -22,14 +22,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-# 窗口函数一次算出「每题按 id 倒序的排名」，rn > keep 且时间过期的才删。
+# 延迟判题、补存和导入会使编号顺序与作答顺序不同。只在时间相同时用编号区分先后。
 # （注意不能用 NOT IN 子查询：子查询为空时 NOT IN 恒真，会把全部旧记录误删）
 _SELECT_CANDIDATES = (
     "SELECT id FROM ("
     "  SELECT id, ts,"
-    "         ROW_NUMBER() OVER (PARTITION BY lang, problem_id ORDER BY id DESC) AS rn"
+    "         ROW_NUMBER() OVER (PARTITION BY lang, problem_id ORDER BY julianday(ts) DESC, id DESC) AS rn"
     "  FROM attempts"
-    ") WHERE rn > ? AND ts < datetime('now', ?)"
+    ") WHERE rn > ? AND julianday(ts) < julianday('now', ?)"
 )
 
 

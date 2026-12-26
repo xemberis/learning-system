@@ -59,7 +59,7 @@ _NON_ID_LITERALS = frozenset({
     "achievements: 解锁事件上报失败（不影响成就发放）",   # logger.debug 文案
     "agent_mastery",          # 路径 id（Path.id），不是成就 id
     "people_analytics",       # 路径 id，同上
-    "python", "sql", "cpp", "r", "agent_dev",   # lang_map 的键：语言码
+    "python", "sql", "r", "agent_dev",   # lang_map 的键：语言码
     "lang", "problem_id",     # milestone_progress 入参的字典键
     "solved", "pct",          # summary_by_lang / milestone_progress 的返回键
 })

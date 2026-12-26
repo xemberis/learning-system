@@ -55,8 +55,8 @@ class TabsFake(FakeStreamlit):
     def __init__(self):
         super().__init__()
 
-        def tabs(labels):
-            self.calls.append(("tabs", (labels,), {}))
+        def tabs(labels, *, default=None):
+            self.calls.append(("tabs", (labels,), {"default": default}))
             return [Context() for _ in labels]
 
         def expander(*a, **kw):
@@ -88,22 +88,29 @@ def _mk(n, kind):
     return out
 
 
-def _body(monkeypatch, mistakes, reviews, due_total=None):
+def _body(monkeypatch, mistakes, reviews, due_total=None, *, return_tab=None):
     """渲染 `_render_mistakes_body`，返回 (fake, 汇总行文本, tab 标签序列或 None)。
 
     l924-09 加了第三个桩参 `due_total`：**缺省即「真数==页内条数」**（未打满时的恒等事实），
     所以既有各例的断言面一字未改，只是 DAO 桩补全到新调用点。
     """
     fake = TabsFake()
+    if return_tab:
+        fake.session_state["_review_return_tab"] = return_tab
     monkeypatch.setattr(mistakes_page, "st", fake)
     monkeypatch.setattr(components, "st", fake)
     # 恒定命中题库：避开 _lookup_problem 的真实全表扫描与模块级缓存（l922-119 在册待裁决）
     topic = SimpleNamespace(slug="loops", title="循环")
     problem = SimpleNamespace(slug="loops", title="两数之和")
     monkeypatch.setattr(mistakes_page, "_lookup_problem", lambda lang, pid: (topic, problem))
+    monkeypatch.setattr(mistakes_page, "_current_problems", lambda rows: {
+        (row["lang"], row["problem_id"]): (topic, problem) for row in rows
+    })
+    monkeypatch.setattr(mistakes_page, "_due_candidates", lambda *args: ({}, {}))
     monkeypatch.setattr(mistakes_page, "navigate_to_problem", lambda *a, **kw: None)
     dao = MagicMock()
-    dao.list_mistakes.return_value = mistakes
+    dao.mistake_index.return_value = mistakes
+    dao.mistake_page.side_effect = lambda rows: rows
     dao.get_due_reviews.return_value = reviews
     dao.get_due_reviews_total.return_value = len(reviews) if due_total is None else due_total
     dao.close.return_value = None
@@ -115,6 +122,18 @@ def _body(monkeypatch, mistakes, reviews, due_total=None):
     labels = [c[1][0] for c in fake.calls if c[0] == "tabs"]
     assert len(labels) <= 1, f"tabs 至多调一次，实为 {len(labels)}"
     return fake, summary[0], (labels[0] if labels else None)
+
+
+@pytest.mark.parametrize("source,wrong_count,expected", [
+    ("wrong", 2, "错题重做 (2)"),
+    ("weak", 2, "弱项专练"),
+    ("wrong", 0, None),
+    ("weak", 0, None),
+])
+def test_return_from_practice_restores_available_tab_once(monkeypatch, source, wrong_count, expected):
+    fake, _, _ = _body(monkeypatch, _mk(wrong_count, "wrong"), _mk(1, "due"), return_tab=source)
+    assert next(kw["default"] for name, _, kw in fake.calls if name == "tabs") == expected
+    assert "_review_return_tab" not in fake.session_state
 
 
 def _due_total_hints(fake):
@@ -191,7 +210,7 @@ def test_汇总行数字与tab标签数字逐值相等(monkeypatch, n_wrong, n_d
     # 汇总为 0 的那一侧，标签里就不该出现同名项（条件追加语义）
     assert ("错题重做" in tag) == (s_wrong > 0), (tag, summary)
     assert ("到期复习" in tag) == (s_due > 0), (tag, summary)
-    # l924-08：下限标记只准挂在到期侧。错题侧 list_mistakes() 无 LIMIT 是全量真数，
+    # l924-08：下限标记只准挂在到期侧。错题侧 mistake_index() 无 LIMIT 是全量真数，
     # 它若也带上「· 至多」就是说谎文案；到期侧一旦建标签就必须带 —— 双向都钉。
     assert mark.get("到期复习") == (" · 至多" if s_due > 0 else None), (mark, summary)
     assert mark.get("错题重做") is None, (mark, summary)
@@ -209,7 +228,7 @@ def test_下限语义已标出_到期侧仍是页内条数而错题侧是全量�
     「改成 COUNT 口径时会主动红」。l923-20 走的是 l922-123 给的**第二条出口**
     （文案标下限语义），所以：
       · **不对称本身没变**：`dao.get_due_reviews(limit=50)` → `core/progress.py:397-406`
-        的 SQL 带 `LIMIT ?` ⇒ 真数在库侧丢掉；`list_mistakes()`（:201-215）不带 LIMIT ⇒ 全量真数。
+        的 SQL 带 `LIMIT ?` ⇒ 真数在库侧丢掉；`mistake_index()` 不带 LIMIT ⇒ 全量真数。
         到期真数 >50 时汇总行的到期侧仍是**下限**，这一点本例继续钉住；
       · **变的是字面**：汇总行到期侧从「到期复习 N 道」改成「最近 50 条内到期复习 N 道」，
         把"这是被 50 截断的读数"写进用户看得见的文案里，不再需要点进去才发现。
@@ -230,8 +249,13 @@ def test_下限语义已标出_到期侧仍是页内条数而错题侧是全量�
     # （l923-20 把这一处留给文案裁量，本单采纳"标"那条出口；page_cap==50 跨源断言未动。）
     assert labels == ["到期复习 (50 · 至多)", "错题重做 (60)", "弱项专练"], labels
     dao = fake.dao
-    assert dao.get_due_reviews.call_args.kwargs == {"limit": 50}, dao.get_due_reviews.call_args
-    assert dao.list_mistakes.call_args.kwargs == {}, dao.list_mistakes.call_args
+    assert dao.get_due_reviews.call_args.kwargs == {"limit": 50, "exclude_wrong": True}, dao.get_due_reviews.call_args
+    dao.mistake_index.assert_called_once_with()
+    dao.list_mistakes.assert_not_called()
+    dao.mistake_page.assert_called_once()
+    assert len(dao.mistake_page.call_args.args[0]) == mistakes_page.WRONG_PAGE_SIZE
+    assert sum(name == "expander" and args[0] == "上次代码与点评"
+               for name, args, _ in fake.calls) == mistakes_page.WRONG_PAGE_SIZE
 
 
 # --- COUNT(*) 伴生查询（l924-09 新增，全部为净增量例，未回改上方任何既有例）-----------------------
@@ -259,7 +283,7 @@ def test_打满但真数恰等页内条数_查了而不提示(monkeypatch):
     """页打满而真数==50：伴生查询要发（否则测不出"提示"与"查询"两道闸），但不许出行。"""
     fake, _, _ = _body(monkeypatch, [], _mk(50, "due"), due_total=50)
     dao = fake.dao
-    assert dao.get_due_reviews_total.call_count == 1, dao.get_due_reviews_total.call_args_list
+    dao.get_due_reviews_total.assert_called_once_with(exclude_wrong=True)
     assert _due_total_hints(fake) == [], "真数没超过页内条数却说「实际到期共 50 道」是重复信息"
 
 
@@ -313,6 +337,65 @@ def test_dao_无到期时真数为零(tmp_path):
         total = dao.get_due_reviews_total()
         assert total == 0, total
         assert isinstance(total, int) and total is not None
+    finally:
+        dao.close()
+
+
+def test_review_lists_omit_wrong_before_applying_limit(tmp_path):
+    dao = _mk_dao(tmp_path, due=60, future=5)
+    try:
+        first_due, other_due = "due_0", "due_1"
+        with dao.conn:
+            dao.conn.executemany(
+                "UPDATE review_state SET next_due_date=? WHERE problem_id=?",
+                [("2000-01-01", first_due), ("2000-01-02", other_due)],
+            )
+        dao.record_attempt_and_status("python", first_due, "synthetic", False, "")
+        # A wrong row in another language must not exclude this Python question.
+        dao.record_attempt_and_status("sql", other_due, "synthetic", False, "")
+
+        filtered = dao.get_due_reviews(limit=1, exclude_wrong=True)
+        assert [r["problem_id"] for r in filtered] == [other_due]
+        assert len(dao.get_due_reviews(limit=50, exclude_wrong=True)) == 50
+        assert len(dao.get_due_reviews(limit=100, exclude_wrong=True)) == 59
+        assert dao.get_due_reviews_total(exclude_wrong=True) == 59
+        assert dao.get_due_reviews_total() == 60  # Raw scheduler semantics unchanged.
+    finally:
+        dao.close()
+
+
+def test_mixed_review_can_find_scoped_due_after_global_page_and_empty_wrong_lane(tmp_path):
+    from datetime import date
+    dao = _mk_dao(tmp_path, due=60, future=0)
+    pid = "sql/01_select_where/01_select_all"
+    try:
+        dao.record_attempt_and_status("sql", pid, "synthetic", True, "", update_review=True)
+        with dao.conn:
+            dao.conn.execute("UPDATE review_state SET next_due_date=? WHERE lang='sql'", (date.today().isoformat(),))
+        assert all(row["lang"] == "python" for row in dao.get_due_reviews(limit=50))
+        next_task = mistakes_page.next_review_problem(dao, "mixed", scope="sql", previous_lane="due")
+        assert (next_task.lang, next_task.problem_id, next_task.lane) == ("sql", pid, "due")
+    finally:
+        dao.close()
+
+
+def test_repeated_mistakes_counts_per_course_and_orders_by_current_streak(tmp_path):
+    from core.progress import ProgressDAO
+    dao = ProgressDAO(str(tmp_path / "stuck.db"))
+    try:
+        for lang, pid, outcomes in (
+            ("python", "same_id", [False, False, False]),
+            ("sql", "same_id", [False, False, True, False]),
+            ("python", "tie_older", [False, False]),
+            ("python", "tie_newer", [True, False, False]),
+        ):
+            for passed in outcomes:
+                dao.record_attempt_and_status(lang, pid, "synthetic", passed, "")
+        assert dao.repeated_mistakes() == [
+            {"lang": "python", "problem_id": "same_id", "misses": 3},
+            {"lang": "python", "problem_id": "tie_newer", "misses": 2},
+            {"lang": "python", "problem_id": "tie_older", "misses": 2},
+        ]
     finally:
         dao.close()
 

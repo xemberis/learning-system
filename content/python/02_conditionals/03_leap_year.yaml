@@ -2,6 +2,7 @@ title: "闰年判断"
 topic: "02_conditionals"
 difficulty: 3
 tags: ["logic", "and-or"]
+output_spacing: category
 statement: |
   闰年规则：
   - 能被 4 整除 **且** 不能被 100 整除，**或者**

@@ -4,14 +4,14 @@ difficulty: 3
 tags: ["cte", "recursive"]
 statement: |
   请用 `WITH RECURSIVE` 生成数字 1 到 5（每行一个数）。
-  期望 5 行：1, 2, 3, 4, 5。
+  按 n 升序输出 5 行：1, 2, 3, 4, 5。
 starter_code: |
   -- WITH RECURSIVE seq(n) AS (
   --   SELECT 1
   --   UNION ALL
   --   SELECT n + 1 FROM seq WHERE n < 5
   -- )
-  -- SELECT n FROM seq;
+  -- SELECT n FROM seq ORDER BY n;
 
 setup_sql: |
   -- 不需要建表
@@ -25,4 +25,4 @@ expected_rows:
 hints:
   - "WITH RECURSIVE 关键字"
   - "锚点（SELECT 1）UNION ALL 递归步（n+1）"
-  - "WHERE n < 5 控制终止"
+  - "WHERE n < 5 控制终止，在外层 SELECT 里按 n 排序"

@@ -4,6 +4,7 @@ difficulty: 3
 tags: ["window", "subquery"]
 statement: |
   请输出**每个班的前 2 名**学生（按 score 降序）。输出 `class name score`，按 class 升序、班内按 score 降序。
+  本题每班内的成绩互不相同。
 
   A 班 3 人取前 2（Eve 95, Alice 92）；B 班 2 人全保留（Bob 87, David 60）。
 starter_code: |

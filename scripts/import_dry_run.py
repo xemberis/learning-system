@@ -50,7 +50,7 @@ BUSINESS_KEYS = {
 }
 #: 导出文件声明的列（与 core/data_portability.py 的 SELECT 列表面向同一口径）
 PAYLOAD_COLUMNS = {
-    "attempts": ["lang", "problem_id", "code", "passed", "ai_feedback", "ts"],
+    "attempts": ["id", "lang", "problem_id", "code", "passed", "ai_feedback", "ts"],
     "problems_status": ["lang", "problem_id", "status", "last_attempt_ts"],
     "review_state": ["lang", "problem_id", "interval_days", "ease", "review_streak",
                      "next_due_date", "last_result", "updated_ts"],
@@ -134,7 +134,8 @@ def _is_well_formed_str(v) -> Optional[str]:
 def inspect_payload(payload: dict, con: sqlite3.Connection,
                     content_index: Dict[str, set]) -> dict:
     """六面体检。纯读：一次 SELECT 都不写，返回值全为计数与样例。"""
-    from core.data_portability import _validate
+    from core.data_portability import _validate, _valid_due_date
+    from core.transfer_links import HISTORY_COLUMNS, AttemptLinks, find_history, history_repair
 
     rep: dict = {"errors": [], "fields": [], "encoding": [], "duplicates": [],
                  "references": [], "illegal": [], "merge": {}, "scanned": {}}
@@ -143,11 +144,15 @@ def inspect_payload(payload: dict, con: sqlite3.Connection,
         rep["errors"].append(f"结构校验失败：{err}")
         return rep
     data = payload["data"]
+    links = AttemptLinks(data["attempts"], data["rubric_scores"], data["learning_events"])
+    installed = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transfer_ids'").fetchone()
 
     for table in APPEND_TABLES + KEYED_TABLES:
         rows = [r for r in data[table] if isinstance(r, dict)]
         rep["scanned"][table] = len(rows)
         known = {d[1] for d in con.execute(f"PRAGMA table_info({table})").fetchall()}
+        if table in APPEND_TABLES:
+            known.add("transfer_id")  # 标识由独立的 transfer_ids 表保存。
 
         # ① 字段面：未知列会被 _insert_rows 静默丢掉（学生数据无声蒸发）
         declared = set()
@@ -173,12 +178,17 @@ def inspect_payload(payload: dict, con: sqlite3.Connection,
             rep["encoding"].append({"table": table, "issues": dict(bad_enc)})
 
         # ③ 重复 id 面：文件内部 ＋ 与现库现有行
-        keys = [tuple(str(r.get(k)) for k in BUSINESS_KEYS[table]) for r in rows]
+        keyed_history = table in APPEND_TABLES and rows and all(r.get("transfer_id") for r in rows)
+        bk = ("transfer_id",) if keyed_history else BUSINESS_KEYS[table]
+        keys = [tuple(str(r.get(k)) for k in bk) for r in rows]
         inner_dup = {k: c for k, c in Counter(keys).items() if c > 1}
         existing = set()
-        bk = BUSINESS_KEYS[table]
         try:
-            for row in con.execute(f"SELECT {','.join(bk)} FROM {table}"):
+            if keyed_history:
+                records = con.execute("SELECT transfer_id FROM transfer_ids WHERE kind=?", (table,)) if installed else ()
+            else:
+                records = con.execute(f"SELECT {','.join(bk)} FROM {table}")
+            for row in records:
                 existing.add(tuple(str(x) for x in row))
         except sqlite3.Error as e:            # 只读库里没这张表/列：如实记，不猜
             rep["errors"].append(f"{table} 现库取键失败：{e}")
@@ -203,16 +213,13 @@ def inspect_payload(payload: dict, con: sqlite3.Connection,
                 rep["references"].append({"table": table, "problem_id_not_in_content": len(orphan),
                                           "sample": sorted(set(orphan))[:5]})
         if table == "rubric_scores":
-            try:
-                live = {x[0] for x in con.execute("SELECT id FROM attempts")}
-            except sqlite3.Error:
-                live = set()
             dangling = sum(1 for r in rows
-                           if r.get("attempt_id") is not None and int(r["attempt_id"]) not in live)
+                           if r.get("attempt_id") is not None and links.match(r, r["attempt_id"]) is None)
             if dangling:
-                # 自增 id 跨机必然重排：导入后 attempt_id 指向的是**别的**作答
+                # 保留旧报告字段，含义是无法定位到同包作答，导入后分数仍保留、关联留空。
                 rep["references"].append({"table": table,
-                                          "attempt_id_will_dangle_or_shift": dangling})
+                                          "attempt_id_will_dangle_or_shift": dangling,
+                                          "action": "保留评分，提交关联留空"})
 
         # ⑤ 非法答案面（不改任何判分口径，只报"导入后统计会失真"的行）
         if table == "attempts":
@@ -224,6 +231,9 @@ def inspect_payload(payload: dict, con: sqlite3.Connection,
             if bad:
                 rep["illegal"].append({"table": table, "status_illegal_will_silently_vanish": dict(bad)})
         if table == "review_state":
+            invalid_dates = sum(not _valid_due_date(r.get("next_due_date")) for r in rows)
+            if invalid_dates:
+                rep["illegal"].append({"table": table, "invalid_due_date": invalid_dates})
             neg = sum(1 for r in rows
                       if isinstance(r.get("interval_days"), (int, float)) and r["interval_days"] < 0
                       or isinstance(r.get("ease"), (int, float)) and r["ease"] <= 0
@@ -255,15 +265,49 @@ def inspect_payload(payload: dict, con: sqlite3.Connection,
             rep["merge"][table] = {"insert_new": new, "overwrite_same_key": upd,
                                   "conflict_value_differs": conflict,
                                   "skipped_by_import_all": skipped,
-                                  "mode": "INSERT OR REPLACE（导入方覆盖本地）"
-                                          if table != "meta" else "UPSERT（导入方覆盖本地）"}
+                                  "mode": "按键比较，导入时间较新才覆盖。下列同键数含保留本地的记录。"}
+        elif keyed_history:
+            present = conflicts = repairs = new = 0
+            seen = {}
+            for position, row in enumerate(data[table], 1):
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    token = row["transfer_id"]
+                    if not isinstance(token, str):
+                        raise ValueError("无效迁移标识")
+                    prior = seen.get(token)
+                    if prior is None and installed:
+                        prior = find_history(con, table, token)
+                    contradictory = False
+                    if table == "attempts":
+                        # 负数仅作预览占位，避免新作答与已存在的本地编号相撞。
+                        links.destination[position] = prior[0] if prior else -position
+                    else:
+                        row, _, _, contradictory = links.remap(row, event=table == "learning_events")
+                    if not prior:
+                        new += 1
+                        seen[token] = (-position, *(row.get(c) for c in HISTORY_COLUMNS[table]))
+                    elif history_repair(con, table, prior, row, contradictory=contradictory):
+                        repairs += 1
+                        seen[token] = (prior[0], *(row.get(c) for c in HISTORY_COLUMNS[table]))
+                    else:
+                        present += 1
+                except ValueError:
+                    conflicts += 1
+            rep["merge"][table] = {
+                "insert_new": new, "overwrite_same_key": repairs, "already_present": present,
+                "conflict_value_differs": conflicts, "manual_append": len(rows),
+                "skipped_by_import_all": 0,
+                "mode": f"页面按标识合并，已有 {present} 条，冲突时整包撤销。手动 import_all 追加 {len(rows)} 条。",
+            }
         else:
             dup = sum(1 for k in keys if k in existing)
             rep["merge"][table] = {"insert_new": len(keys) - dup, "overwrite_same_key": 0,
                                    "conflict_value_differs": dup,
                                    "skipped_by_import_all": skipped,
-                                   "mode": "纯追加（import_all 刻意不去重＝by design，"
-                                           "见 tests/test_data_portability.py 的 before*2 断言）"}
+                                   "manual_append": len(rows),
+                                   "mode": f"旧档或空表，新增和冲突仅为业务键估计。整包防重外，手动追加 {len(rows)} 条。"}
     return rep
 
 
@@ -305,12 +349,16 @@ def self_export_payload(con: sqlite3.Connection) -> dict:
         cols = [d[0] for d in cur.description or []]
         return [dict(zip(cols, r)) for r in cur.fetchall()]
 
-    from core.data_portability import FORMAT_NAME, FORMAT_VERSION
+    from core.data_portability import FORMAT_NAME, FORMAT_VERSION, _EXPORT_TABLES
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='transfer_ids'").fetchone():
+        return {"format": FORMAT_NAME, "version": FORMAT_VERSION,
+                "exported_at": datetime.now().isoformat(timespec="seconds"),
+                "data": {table: rows(sql) for table, sql in _EXPORT_TABLES.items()}}
     return {
         "format": FORMAT_NAME, "version": FORMAT_VERSION,
         "exported_at": datetime.now().isoformat(timespec="seconds"),
         "data": {
-            "attempts": rows("SELECT lang, problem_id, code, passed, ai_feedback, ts "
+            "attempts": rows("SELECT id, lang, problem_id, code, passed, ai_feedback, ts "
                              "FROM attempts ORDER BY id"),
             "problems_status": rows("SELECT lang, problem_id, status, last_attempt_ts "
                                     "FROM problems_status"),
@@ -341,7 +389,7 @@ def _print_human(rep: dict, mode: str) -> None:
         print("  🔴 结构面失败：", rep["errors"])
         return
     print(f"  扫描行数：{rep['scanned']}")
-    print("\n  【新增/更新/冲突】（键控表按业务键判，append 表按是否与现库同键判）")
+    print("\n  【新增/更新/冲突】（新版历史按迁移标识核对，旧档只估算业务键重叠）")
     for t, m in rep["merge"].items():
         print(f"    {t:16} 新增 {m['insert_new']:>4} / 更新 {m['overwrite_same_key']:>4} / "
               f"冲突 {m['conflict_value_differs']:>4}   ← {m['mode']}")

@@ -5,6 +5,7 @@ tags: ["window", "row-number"]
 statement: |
   给每个学生标出"在他班里按 score 降序的排名"，输出 `class name score rn` 四列。
   按 class 升序、班内按 rn 升序排列。
+  本题每班内的成绩互不相同。
 starter_code: |
   -- ROW_NUMBER() OVER (PARTITION BY class ORDER BY score DESC) AS rn
 

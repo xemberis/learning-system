@@ -2,6 +2,7 @@ title: "带参数的装饰器 @repeat(n)"
 topic: "17_decorators_props"
 difficulty: 3
 tags: ["decorator", "factory"]
+output_spacing: fields
 statement: |
   写 `repeat(n)` 装饰器：让被装饰的无参函数被调用时执行 n 次。
   题目已 @repeat(3) 装饰 `say_hi` 函数（每次 print "hi"）。调用 say_hi() 应输出 3 行 hi。

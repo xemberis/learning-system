@@ -2,10 +2,11 @@ title: "R² 评估拟合优度"
 topic: "14_sklearn_intro"
 difficulty: 2
 tags: ["sklearn", "r-squared"]
+output_spacing: numeric
 statement: |
   同上数据，训练线性回归后用 `model.score(X, y)` 输出 R²（保留 4 位小数）。
 
-  应约 0.9450（拟合不错）。
+  应约 0.8645（拟合不错）。
 starter_code: |
   import numpy as np
   from sklearn.linear_model import LinearRegression

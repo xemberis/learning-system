@@ -2,6 +2,7 @@ title: "求平均值函数"
 topic: "04_functions"
 difficulty: 2
 tags: ["def", "sum", "input"]
+output_spacing: numeric
 statement: |
   请定义一个 `average(numbers)` 函数：
   - 参数 `numbers` 是一个数字列表

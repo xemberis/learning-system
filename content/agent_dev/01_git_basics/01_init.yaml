@@ -5,7 +5,7 @@ tags: ["git", "init"]
 statement: |
   你刚建了个新项目目录 `learning-system`。请输出**初始化 git 仓库**的命令。
 
-  期望：`git init`。
+  输出一条命令，例如 `git init`。也可以明确指定当前目录。
 starter_code: |
   # 写出对应命令并 print
   command = "..."

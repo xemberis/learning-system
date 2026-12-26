@@ -9,7 +9,7 @@ statement: |
   - C: 自然语言
   - D: TypeScript 类型
 
-  输出对应字母。
+  输出对应字母或该选项的格式名称。
 starter_code: |
   answer = "..."
   print(answer)

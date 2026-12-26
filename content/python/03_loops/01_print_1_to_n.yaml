@@ -2,6 +2,7 @@ title: "输出 1 到 N"
 topic: "03_loops"
 difficulty: 1
 tags: ["for", "range"]
+output_spacing: numeric
 statement: |
   从标准输入读一个正整数 `N`，把 1, 2, 3, ..., N **每行一个** 全部输出。
 

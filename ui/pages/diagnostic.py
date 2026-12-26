@@ -1,17 +1,24 @@
 """Diagnostic test UI — 首次诊断 + 路径推荐。"""
 
+import math
+import sqlite3
 import time
 
 import streamlit as st
 
+from core.config import is_public_deploy
+from core.loader import load_language
 from core.diagnostic import (
     DIAGNOSTIC_QUESTIONS,
+    diagnostic_review,
     evaluate_diagnostic,
     get_diagnostic_result,
     save_diagnostic_result,
 )
 from core.progress import ProgressDAO
-from ui.components import hero, render_info_notice, render_notice, render_success_notice
+from ui.components import hero, navigate_to_problem, render_info_notice, render_notice, render_success_notice
+
+SESSION_RESULT_KEY = "_session_diagnostic_result"
 
 # l923-14（授权出处：docs/insights 之外的信箱档 zcode-bridge/done/l922-112-diag-retake-state.result.md
 # 的「改动留授权」出口，由主班派单 l923-14 放行）：
@@ -44,7 +51,9 @@ def _retake_intent_state() -> str:
         return "active"
     try:
         age = _now() - float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return "invalid"
+    if not math.isfinite(age) or age < 0:
         return "invalid"
     return "expired" if age > RETAKE_INTENT_TTL_SECONDS else "active"
 
@@ -57,9 +66,9 @@ def _consume_retake_intent() -> None:
 def render_diagnostic():
     hero("学习诊断", "2 分钟快速测试，帮你找到最适合的学习起点")
 
-    dao = ProgressDAO()
+    dao = None if is_public_deploy() else ProgressDAO()
     try:
-        existing = get_diagnostic_result(dao)
+        existing = st.session_state.get(SESSION_RESULT_KEY) if dao is None else get_diagnostic_result(dao)
 
         if existing and _retake_intent_state() != "active":
             _consume_retake_intent()
@@ -67,20 +76,32 @@ def render_diagnostic():
         else:
             _render_quiz(dao)
     finally:
-        dao.close()
+        if dao is not None:
+            dao.close()
+
+
+def _question_text(question):
+    title, _, code = question["question"].partition("\n```python\n")
+    st.markdown(f"**{title}**")
+    if code:
+        st.code(code.removesuffix("\n```"), language="python")
 
 
 def _render_quiz(dao):
-    render_info_notice("按第一感觉选择即可；结果只用于推荐起点，不会限制后续课程。")
+    render_info_notice("按第一感觉选择即可。诊断只推荐学习起点，不限制后续课程。")
+    if is_public_deploy():
+        st.caption("本次选择和结果只保留在当前会话中。")
+    else:
+        st.caption("提交后可逐题回顾。本机保存最近一次选择与结果，学习记录导出时一并包含。")
 
     answers = {}
     for i, q in enumerate(DIAGNOSTIC_QUESTIONS):
         with st.container(border=True):
             st.caption(f"第 {i+1} / {len(DIAGNOSTIC_QUESTIONS)} 题")
-            st.markdown(f"**{q['question']}**")
+            _question_text(q)
             key = f"diag_{q['id']}"
             choice = st.radio(
-                "选择答案",
+                f"第 {i+1} 题选择答案",
                 options=list(range(len(q["options"]))),
                 format_func=lambda x, opts=q["options"]: opts[x],
                 key=key,
@@ -99,13 +120,29 @@ def _render_quiz(dao):
                 render_notice(f"还有 {len(unanswered)} 题未作答：第 {', '.join(map(str, unanswered))} 题。")
             else:
                 result = evaluate_diagnostic(answers)
-                save_diagnostic_result(dao, result)
+                if is_public_deploy():
+                    st.session_state[SESSION_RESULT_KEY] = result
+                else:
+                    try:
+                        save_diagnostic_result(dao, result)
+                    except sqlite3.Error:
+                        render_notice("保存诊断失败，已保留当前选择和上次结果。请稍后再次点击「提交诊断」。")
+                        return
                 st.session_state["retake_diagnostic"] = False
                 st.rerun()
     with col2:
         if st.button("跳过诊断", use_container_width=True):
             st.session_state.route = "paths"
             st.rerun()
+
+
+def _open_review_topic(lang, slug):
+    topic = next((item for item in load_language(lang) if item.slug == slug), None)
+    if not topic or not topic.problems:
+        st.session_state["_diagnostic_topic_error"] = True
+        return
+    navigate_to_problem(lang, slug, topic.problems[0].id, open_lesson=True,
+                        return_to="diagnostic", in_callback=True)
 
 
 def _render_result(result, dao):
@@ -130,6 +167,27 @@ def _render_result(result, dao):
         if st.button("我自己选路径", use_container_width=True):
             st.session_state.route = "paths"
             st.rerun()
+
+    rows = diagnostic_review(result)
+    if rows:
+        st.markdown("### 逐题回顾")
+        if st.session_state.pop("_diagnostic_topic_error", False):
+            render_notice("这个专题暂时没有可用练习。你仍可查看解析，或到「查找练习」里找同类题。")
+        st.caption("先看答错的题。打开对应专题可以直接看讲义、做练习。")
+        for index, row in enumerate(rows):
+            question = row["question"]
+            lang, slug, topic = question["topic"]
+            outcome = "答对" if row["correct"] else "答错"
+            with st.expander(f"第 {row['number']} 题 · {topic} · {outcome}", expanded=index == 0):
+                _question_text(question)
+                st.write(f"我的选择　{row['selected']}")
+                if not row["correct"]:
+                    st.write(f"正确选项　{row['expected']}")
+                st.markdown(question["explanation"])
+                st.button(f"去学「{topic}」", key=f"study_diag_{question['id']}",
+                          on_click=_open_review_topic, args=(lang, slug))
+    else:
+        st.caption("这份诊断没有可核对的逐题记录。重新测试后可查看每题解析。")
 
     st.markdown("---")
     if st.button("重新测试"):

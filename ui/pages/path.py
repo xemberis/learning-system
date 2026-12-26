@@ -4,18 +4,22 @@ import logging
 
 import streamlit as st
 
-from core.loader import load_language
-from core.paths import LearningPath, Milestone, get_milestone_topics_flat, load_all_paths, load_path
+from core.config import ai_disabled
+from core.loader import find_problem, load_language
+from core.paths import (
+    LearningPath, Milestone, get_milestone_topics_flat, load_all_paths, load_path,
+    milestone_topic_keys, resolve_milestone_exercises,
+)
 from core.progress import ProgressDAO
 from ui.components import render_empty_state, render_error_notice, render_info_notice, render_success_notice
-from ui.components import hero, navigate_to_problem
+from ui.components import LANG_META, hero, navigate_to_problem
 
 logger = logging.getLogger(__name__)
 
 
 
-@st.cache_data(ttl=300)
 def _cached_load_language(lang: str):
+    # loader 已按文件签名缓存。额外缓存 5 分钟会让路径和练习页显示不同题库。
     return load_language(lang)
 
 
@@ -42,11 +46,16 @@ def render_path_list():
 
 def _render_diagnostic_prompt(dao: ProgressDAO):
     """首次用户显示诊断入口；老用户显示诊断结果摘要。"""
+    from core.config import is_public_deploy
     from core.diagnostic import get_diagnostic_result
-    result = get_diagnostic_result(dao)
+    from ui.pages.diagnostic import SESSION_RESULT_KEY
+    result = st.session_state.get(SESSION_RESULT_KEY) if is_public_deploy() else get_diagnostic_result(dao)
     if result:
         rec = result["recommendation"]
         render_success_notice(f"📋 诊断推荐：{rec['message']}")
+        if st.button("查看诊断与逐题解析", key="path_diagnostic_review"):
+            st.session_state.route = "diagnostic"
+            st.rerun()
     else:
         with st.container(border=True):
             st.markdown("**不确定从哪开始？** 做个 2 分钟诊断，帮你找到最适合的路径。")
@@ -60,7 +69,9 @@ def _render_path_card(path: LearningPath, dao: ProgressDAO):
     total_problems, solved_problems = _path_overall_progress(path, dao)
     pct = solved_problems / total_problems if total_problems else 0
 
-    status_emoji = "✅" if pct >= 1.0 else ("🔄" if pct > 0 else "⬜")
+    has_missing = any(_missing_selected_ids(m, _get_milestone_problems(m))
+                      for m in path.milestones if m.problem_ids)
+    status_emoji = "⚠️" if has_missing else ("✅" if pct >= 1.0 else ("🔄" if pct > 0 else "⬜"))
 
     with st.container(border=True):
         col1, col2 = st.columns([4, 1])
@@ -72,6 +83,8 @@ def _render_path_card(path: LearningPath, dao: ProgressDAO):
 
         if total_problems:
             st.progress(pct, text=f"总进度 {solved_problems}/{total_problems} 题")
+        if has_missing:
+            st.caption("部分题目暂不可用。进入路径可查看题号。")
 
         if st.button(f"进入 {path.title}", key=f"enter_path_{path.id}", use_container_width=True):
             st.session_state.route = "path_detail"
@@ -106,6 +119,10 @@ def render_path_detail():
         _emit_path_started(dao, path_id)
         for i, milestone in enumerate(path.milestones):
             _render_milestone(path, milestone, i, dao)
+        if path.optional_problem_ids:
+            with st.expander("补基础 · 选练题"):
+                st.caption("按需练习。这里的作答会保留在原课程，路径进度只统计上方试学必做题。")
+                _render_selected_exercise_links(path.optional_problem_ids, f"{path.id}_optional")
     finally:
         dao.close()
 
@@ -114,10 +131,11 @@ def _render_milestone(path: LearningPath, milestone: Milestone, idx: int, dao: P
     """Render a single milestone with its progress and topics."""
     topic_problems = _get_milestone_problems(milestone)
     progress = dao.milestone_progress(topic_problems)
+    missing = _missing_selected_ids(milestone, topic_problems)
 
-    is_complete = progress["pct"] >= 1.0
+    is_complete = progress["pct"] >= 1.0 and not missing
     is_started = progress["pct"] > 0
-    status_icon = "✅" if is_complete else ("🔄" if is_started else f"**{idx + 1}**")
+    status_icon = "⚠️" if missing else ("✅" if is_complete else ("🔄" if is_started else f"**{idx + 1}**"))
 
     if is_complete:
         _emit_milestone_completed(dao, path.id, milestone.id)
@@ -140,41 +158,122 @@ def _render_milestone(path: LearningPath, milestone: Milestone, idx: int, dao: P
 
         if progress["total"]:
             st.progress(progress["pct"])
+        if missing:
+            st.warning("以下题目暂不可用，请检查路径配置。")
+            for pid in missing:
+                st.code(pid, language=None)
+        if topic_problems and not is_complete:
+            _render_milestone_next(dao, path.id, milestone.id, topic_problems)
 
-        # Show topics as links to the language page
-        st.markdown("**包含的知识点：**")
+        if milestone.topics:
+            st.markdown("**包含的知识点**")
         topics_by_lang = {}
         for lang, topic_slug in get_milestone_topics_flat(milestone):
             topics_by_lang.setdefault(lang, []).append(topic_slug)
 
         for lang, slugs in topics_by_lang.items():
+            course = LANG_META.get(lang, {}).get("name", lang)
+            try:
+                topics = {topic.slug: topic for topic in _cached_load_language(lang)}
+            except OSError:
+                topics = {}
             for slug in slugs:
-                if st.button(f"→ {lang}/{slug}", key=f"goto_{path.id}_{milestone.id}_{lang}_{slug}"):
-                    _navigate_to_topic(lang, slug)
+                topic = topics.get(slug)
+                if not topic or not topic.problems:
+                    st.caption(f"{course} · {topic.title if topic else slug}（暂无练习）")
+                    continue
+                if st.button(f"{course} · {topic.title} →", key=f"goto_{path.id}_{milestone.id}_{lang}_{slug}"):
+                    navigate_to_problem(lang, slug, topic.problems[0].id,
+                                        return_to="path_detail", milestone_id=milestone.id)
+
+        if milestone.problem_ids:
+            st.markdown("**精选练习**")
+            _render_selected_exercise_links(
+                [pid for pid in milestone.problem_ids if pid not in missing],
+                f"{path.id}_{milestone.id}", milestone.id,
+            )
 
         if milestone.graduation_project:
             st.markdown(f"**毕业项目：** {milestone.graduation_project}")
 
 
-def _navigate_to_topic(lang: str, topic_slug: str):
-    """Navigate to a specific topic in the language page."""
-    navigate_to_problem(lang, topic_slug=topic_slug)
+def _render_milestone_next(dao, path_id: str, milestone_id: str, problems: list[dict]) -> None:
+    """Use the same ordered exercises and progress as the milestone counter."""
+    statuses = dao.all_problems_status()
+    local_only = ai_disabled() or bool(st.session_state.get("pause_ai"))
+    open_topics = []
+    for row in problems:
+        lang, pid = row["lang"], row["problem_id"]
+        status = statuses.get((lang, pid))
+        if status == "solved":
+            continue
+        topic, problem = find_problem(lang, pid)
+        if not topic or not problem:
+            continue
+        if local_only and problem.judge_mode == "ai_open":
+            open_topics.append((lang, topic.slug, pid))
+            continue
+        st.caption(f"下一题：{problem.title} · {'上次未通过' if status == 'wrong' else '尚未作答'}")
+        label = "重做这道题 →" if status == "wrong" else "开始下一题 →"
+        if st.button(label, type="primary", key=f"milestone_next_{path_id}_{milestone_id}_{lang}_{pid}"):
+            navigate_to_problem(lang, topic.slug, pid, return_to="path_detail", milestone_id=milestone_id)
+        return
+    if open_topics:
+        st.caption(f"还剩 {len(open_topics)} 道开放题需要 AI 评分。可以先看讲义、保存草稿，恢复 AI 后再提交。")
+        if st.button("先看开放题讲义 →", key=f"milestone_read_{path_id}_{milestone_id}"):
+            navigate_to_problem(*open_topics[0], open_lesson=True, return_to="path_detail", milestone_id=milestone_id)
+
+
+def render_selected_path_continuation(dao: ProgressDAO, target) -> bool:
+    """Offer the next selected path exercise after a successful submission."""
+    if target.route != "path_detail" or not target.milestone_id:
+        return False
+    path = load_path(st.session_state.get("selected_path_id", ""))
+    if not path:
+        return False
+    milestone = next((m for m in path.milestones if m.id == target.milestone_id), None)
+    if not milestone or not milestone.problem_ids:
+        return False
+    problems = _get_milestone_problems(milestone)
+    _render_milestone_next(dao, path.id, milestone.id, problems)
+    if dao.milestone_progress(problems)["pct"] >= 1.0:
+        st.caption("本里程碑现有练习均已通过，可返回路径查看后续内容。")
+    return True
+
+
+def _render_selected_exercise_links(problem_ids: list[str], prefix: str, milestone_id=None):
+    for pid in problem_ids:
+        lang, _, _ = pid.split("/", 2)
+        topic, problem = find_problem(lang, pid)
+        if not topic or not problem:
+            st.caption(f"{pid}（暂不可用）")
+            continue
+        course = LANG_META.get(lang, {}).get("name", lang)
+        if st.button(f"{course} · {problem.title} →", key=f"path_problem_{prefix}_{pid}"):
+            navigate_to_problem(lang, topic.slug, pid, return_to="path_detail", milestone_id=milestone_id)
+
+
+def _missing_selected_ids(milestone: Milestone, problems: list[dict]) -> list[str]:
+    available = {p["problem_id"] for p in problems}
+    return [pid for pid in getattr(milestone, "problem_ids", ()) if pid not in available]
 
 
 def _get_milestone_problems(milestone: Milestone):
     """Get all problems in a milestone as [{lang, problem_id}, ...]"""
-    problems = []
-    for lang, topic_slug in get_milestone_topics_flat(milestone):
+    topics_by_lang = {}
+    inventory = {}
+    for lang, topic_slug in milestone_topic_keys(milestone):
         try:
-            topics = _cached_load_language(lang)
+            if lang not in topics_by_lang:
+                topics_by_lang[lang] = {t.slug: t for t in _cached_load_language(lang)}
         except (FileNotFoundError, OSError):
+            topics_by_lang[lang] = {}
             continue
-        for t in topics:
-            if t.slug == topic_slug:
-                for p in t.problems:
-                    problems.append({"lang": lang, "problem_id": p.id})
-                break
-    return problems
+        topic = topics_by_lang[lang].get(topic_slug)
+        if topic:
+            inventory[(lang, topic_slug)] = [(lang, p.id) for p in topic.problems]
+    exercises, _ = resolve_milestone_exercises(milestone, inventory)
+    return [{"lang": lang, "problem_id": pid} for lang, pid in exercises]
 
 
 def _check_prereqs(path: LearningPath, milestone: Milestone, dao: ProgressDAO) -> bool:
@@ -186,21 +285,17 @@ def _check_prereqs(path: LearningPath, milestone: Milestone, dao: ProgressDAO) -
         if prereq_m:
             problems = _get_milestone_problems(prereq_m)
             progress = dao.milestone_progress(problems)
-            if progress["pct"] < 1.0:
+            if progress["pct"] < 1.0 or _missing_selected_ids(prereq_m, problems):
                 return False
     return True
 
 
 def _path_overall_progress(path: LearningPath, dao: ProgressDAO):
-    """Get total and solved problem counts for an entire path."""
-    total = 0
-    solved = 0
-    for m in path.milestones:
-        problems = _get_milestone_problems(m)
-        progress = dao.milestone_progress(problems)
-        total += progress["total"]
-        solved += progress["solved"]
-    return total, solved
+    """里程碑可以复用专题，整条路径按课程和题号只计一次。"""
+    unique = {(p["lang"], p["problem_id"]): p
+              for m in path.milestones for p in _get_milestone_problems(m)}
+    progress = dao.milestone_progress(list(unique.values()))
+    return progress["total"], progress["solved"]
 
 
 def _emit_path_started(dao: ProgressDAO, path_id: str):

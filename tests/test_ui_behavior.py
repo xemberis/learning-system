@@ -93,10 +93,12 @@ class FakeStreamlit:
             return radio
         if name == "text_area":
             return lambda label, value="", *a, **kw: value
+        if name == "toggle":
+            return lambda label, value=False, **kw: self.session_state.get(kw.get("key"), value)
         if name == "progress":
             return lambda *a, **kw: self.calls.append((name, a, kw))
         if name in {
-            "markdown", "caption", "success", "warning", "info", "error", "code",
+            "markdown", "html", "caption", "success", "warning", "info", "error", "code",
             "set_page_config", "download_button", "metric", "line_chart", "dataframe",
         }:
             return lambda *a, **kw: self.calls.append((name, a, kw))
@@ -123,6 +125,20 @@ def test_navigation_and_language_helpers(monkeypatch):
     assert components.code_highlight_lang("cpp") == "cpp"
     assert components.code_highlight_lang("agent_dev") == "python"
     assert components.code_highlight_lang("unknown") == "text"
+
+
+def test_review_target_accepts_legacy_live_session_tuple(monkeypatch):
+    fake = FakeStreamlit()
+    monkeypatch.setattr(components, "st", fake)
+    fake.session_state[components.REVIEW_TARGET_KEY] = ("wrong", "python", "p1")
+    target = components.get_review_target()
+    assert (target.queue, target.lang, target.problem_id) == ("wrong", "python", "p1")
+    assert target.scope is None and target.lane is None
+    fake.session_state[components.REVIEW_TARGET_KEY] = ("mixed", "python", "p1", "python", "due")
+    target = components.get_review_target()
+    assert (target.scope, target.lane, target.topic, target.query) == ("python", "due", None, "")
+    fake.session_state[components.REVIEW_TARGET_KEY] = ("wrong", "python")
+    assert components.get_review_target() is None
 
 
 def test_component_html_escapes_user_content_and_renders_states(monkeypatch):
@@ -159,6 +175,9 @@ def test_code_editor_ace_and_fallback(monkeypatch):
     monkeypatch.setattr(components, "_HAS_ACE", True)
     monkeypatch.setattr(components, "st_ace", lambda **kw: f"ace:{kw['language']}:{kw['value']}")
     assert components.code_editor("x", "python", "k") == "ace:python:x"
+    monkeypatch.setattr(components, "st_ace", lambda **kw: kw["wrap"])
+    assert components.code_editor("SELECT 1", "sql", "sql-editor") is True
+    assert components.code_editor("x", "python", "python-editor") is False
 
     monkeypatch.setattr(components, "_HAS_ACE", False)
     assert components.code_editor("fallback", "unknown", "k") == "fallback"
@@ -332,7 +351,8 @@ def test_mistakes_empty_and_ungroupable_states(monkeypatch):
     fake = FakeStreamlit()
     monkeypatch.setattr(mistakes_page, "st", fake)
     monkeypatch.setattr(components, "st", fake)  # d913c-06：空态走统一组件
-    dao = SimpleNamespace(list_mistakes=lambda: [], get_due_reviews=lambda limit: [])
+    dao = SimpleNamespace(mistake_index=lambda: [], get_due_reviews=lambda limit, *, exclude_wrong: [],
+                          repeated_mistakes=lambda: [])
     mistakes_page._render_mistakes_body(dao)
     assert any(call[0] == "success" for call in fake.calls)
 
@@ -364,6 +384,27 @@ def test_app_routes_to_expected_page(monkeypatch, route, module_name, function_n
     monkeypatch.setattr(app, "inject_css", lambda: None)
     app.main()
     assert called == [route]
+    assert next(opts for name, _, opts in fake.calls if name == "set_page_config")["initial_sidebar_state"] == "auto"
+
+
+def test_scroll_reset_only_on_route_or_course_change(monkeypatch):
+    fake = FakeStreamlit()
+    monkeypatch.setattr(app, "st", fake)
+    scripts = []
+
+    def html(body, *, unsafe_allow_javascript=False):
+        assert unsafe_allow_javascript
+        scripts.append(body)
+
+    fake.html = html
+    app._reset_view_scroll("home")
+    assert not scripts
+    for route, course in [("mistakes", None), ("language", "python"), ("language", "sql")]:
+        fake.session_state.selected_lang = course
+        app._reset_view_scroll(route)
+        app._reset_view_scroll(route)
+    assert len(scripts) == 3
+    assert len(set(scripts)) == 1 and "scrollTo" in scripts[0]
 
 
 def test_app_initial_state_sidebar_and_unknown_route(monkeypatch):
@@ -435,7 +476,8 @@ def test_home_wrapper_security_notice_and_body(monkeypatch):
     monkeypatch.setattr(home_page, "_render_next_action", lambda *a, **kw: None)
     monkeypatch.setattr(home_page, "_render_path_cards", lambda: None)
     monkeypatch.setattr(home_page, "_render_ai_pulse", lambda dao: None)
-    monkeypatch.setattr(home_page, "_load_totals", lambda: {lang: (0 if lang == "r" else 2) for lang in components.ALL_LANGS})
+    monkeypatch.setattr(home_page, "_load_course_ids",
+                        lambda: {lang: ([] if lang == "r" else ["p1", "p2"]) for lang in components.ALL_LANGS})
     monkeypatch.setattr("core.config.is_public_deploy", lambda: False)
 
     class DAO:
@@ -451,6 +493,9 @@ def test_home_wrapper_security_notice_and_body(monkeypatch):
 
         def summary_by_lang(self):
             return {"python": {"total": 2, "solved": 1, "wrong": 1}}
+
+        def statuses_for(self, lang, ids):
+            return {"p1": "solved", "p2": "wrong"}
 
         def list_mistakes(self):
             return [{"problem_id": "p1"}]
@@ -609,15 +654,19 @@ def test_mistakes_wrapper_and_nonempty_tabs(monkeypatch):
     fake = FakeStreamlit()
     monkeypatch.setattr(mistakes_page, "st", fake)
     monkeypatch.setattr(mistakes_page, "hero", lambda *a, **kw: None)
+    monkeypatch.setattr(mistakes_page, "_render_mixed_review", lambda *_: None)
 
     class DAO:
         def __init__(self):
             self.closed = False
 
-        def list_mistakes(self):
+        def mistake_index(self):
             return [{"problem_id": "p1"}]
 
-        def get_due_reviews(self, limit):
+        def mistake_page(self, rows):
+            return rows
+
+        def get_due_reviews(self, limit, *, exclude_wrong):
             return [{"problem_id": "p2"}]
 
         def close(self):

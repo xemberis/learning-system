@@ -4,6 +4,7 @@ difficulty: 3
 tags: ["cte", "window"]
 statement: |
   每班分数最高的学生（class, name, score）。请用 CTE + ROW_NUMBER 实现。
+  本题每班内的成绩互不相同。
   按 class 升序。
 
   期望 2 行：A/Eve/95, B/Bob/87。

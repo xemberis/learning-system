@@ -250,8 +250,10 @@ class TestHugeInput:
         spent = time.time() - t0
         assert diags == [] and spent < 20
         assert "python/t1/big" in _loaded_ids(topics)
-        guards = [m for m in ("MAX_BYTES", "st_size", "getsize", "seek(", "size >")
-                  if m in (REPO / "core" / "loader.py").read_text(encoding="utf-8")]
+        # 文件大小用于缓存失效，仅读取解析路径，避免把 _signature 误报成输入限制。
+        import inspect
+        parser = inspect.getsource(loader.load_language)
+        guards = [m for m in ("MAX_BYTES", "st_size", "getsize", "seek(", "size >") if m in parser]
         assert guards == [], "限额出现了？请同步撤销本钉子：%r" % guards
 
     def test_oversized_stdin_still_parses_line_by_line(self, runner):

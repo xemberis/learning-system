@@ -2,6 +2,7 @@ title: "字典查值（带默认）"
 topic: "07_dicts_sets"
 difficulty: 1
 tags: ["dict", "get"]
+output_spacing: numeric
 statement: |
   字典 `prices = {"apple": 5, "banana": 3, "cherry": 12}` 已替你写好。
   从标准输入读**一个商品名**，如果在字典里就输出它的价格；不在就输出 `not found`。

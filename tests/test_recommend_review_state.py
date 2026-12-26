@@ -199,25 +199,12 @@ def test_weakness_键形状与逐topic隔离():
     assert out["python/t2"] == 1.0   # t2 未作答
 
 
-class _SpyDAO:
-    """内存桩：只记调用契约，不碰 sqlite —— 钉 _due_reviews_from_state 的 limit 透传。"""
-
-    def __init__(self, ret):
-        self._ret = ret
-        self.calls = []
-
-    def due_review_ids(self, limit=None):
-        self.calls.append(limit)
-        return self._ret
-
-
-def test_due_reviews_空库返回空set():
+def test_due_reviews_空库返回空日期表():
     from core.recommend import _due_reviews_from_state
     dao = ProgressDAO(":memory:")
     try:
         out = _due_reviews_from_state(dao)
-        assert isinstance(out, set)
-        assert out == set()
+        assert out == {}
     finally:
         dao.close()
 
@@ -245,17 +232,21 @@ def test_due_reviews_到期边界含今天():
         dao.close()
 
 
-def test_due_reviews_透传limit1000且原样返回集合():
+def test_due_reviews_分页接口保留默认上限但推荐不漏千条后仍在题库的项():
     from core.recommend import _due_reviews_from_state
-    ret = {("python", "python/t1/q1"), ("r", "r/t9/q1")}
-    spy = _SpyDAO(ret)
-    out = _due_reviews_from_state(spy)
-    assert spy.calls == [1000], spy.calls
-    assert out == ret
-    assert all(isinstance(x, tuple) and len(x) == 2 for x in out), out
-    # 同一 problem_id 跨语言不得被 set 去重吞掉
-    spy2 = _SpyDAO({("python", "x"), ("sql", "x")})
-    assert len(_due_reviews_from_state(spy2)) == 2
+    dao = ProgressDAO(":memory:")
+    try:
+        dao.conn.executemany(
+            "INSERT INTO review_state(lang, problem_id, next_due_date) VALUES (?,?,?)",
+            [("python", f"retired/{i}", "2019-01-01") for i in range(1001)]
+            + [("python", "same-id", "2020-02-03"), ("sql", "same-id", "2020-01-02")])
+        assert len(dao.due_review_ids()) == 1000
+        assert _due_reviews_from_state(dao, {("python", "same-id"), ("sql", "same-id")}) == {
+            ("python", "same-id"): "2020-02-03",
+            ("sql", "same-id"): "2020-01-02",
+        }
+    finally:
+        dao.close()
 
 
 def test_due_reviews_走真实间隔算法而非手工插行():
@@ -266,7 +257,7 @@ def test_due_reviews_走真实间隔算法而非手工插行():
     try:
         dao.record_attempt_and_status("python", "python/t1/q1", "x=1", True, "")
         dao.update_review_state("python", "python/t1/q1", True, 3)
-        assert _due_reviews_from_state(dao) == set()
+        assert _due_reviews_from_state(dao) == {}
         row = dao.conn.execute(
             "SELECT next_due_date FROM review_state WHERE problem_id='python/t1/q1'").fetchone()
         assert row[0] > date.today().isoformat(), row

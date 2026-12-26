@@ -2,6 +2,7 @@ title: "成绩等级"
 topic: "02_conditionals"
 difficulty: 2
 tags: ["if-elif-else"]
+output_spacing: category
 statement: |
   从标准输入读一个整数成绩 `score`（0-100），按下表输出等级：
 

@@ -20,11 +20,11 @@ runOnSave = false
 gatherUsageStats = false
 
 [theme]
-# 主题色和我们 CSS 变量保持一致（indigo）
-primaryColor = "#5B5BD6"
-backgroundColor = "#F5F6FA"
+# 主题色和我们 CSS 变量保持一致（forest）
+primaryColor = "#216651"
+backgroundColor = "#F2F5F2"
 secondaryBackgroundColor = "#FFFFFF"
-textColor = "#172033"
+textColor = "#192C2A"
 font = "sans serif"
 
 [ui]

@@ -2,6 +2,7 @@ title: "列表求和"
 topic: "05_lists"
 difficulty: 1
 tags: ["list", "sum"]
+output_spacing: numeric
 statement: |
   从标准输入读一行**空格分隔**的整数，输出它们的和。
 

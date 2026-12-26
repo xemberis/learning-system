@@ -2,6 +2,7 @@ title: "两数运算"
 topic: "01_hello_and_vars"
 difficulty: 1
 tags: ["arithmetic", "variables"]
+output_spacing: numeric
 statement: |
   定义两个变量 `a = 3` 和 `b = 4`，
   分别用 `print` 输出它们的**和**与**积**，各占一行。

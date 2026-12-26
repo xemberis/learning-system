@@ -2,6 +2,7 @@ title: "考勤时长换算"
 topic: "21_datetime_ts"
 difficulty: 3
 tags: ["datetime", "timedelta", "strptime"]
+output_spacing: structured
 statement: |
   某员工一次打卡记录为 `check_in = "2024-06-10 08:30"`，
   签退记录为 `check_out = "2024-06-10 11:45"`。

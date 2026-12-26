@@ -2,6 +2,7 @@ title: "找出所有邮箱"
 topic: "19_regex"
 difficulty: 2
 tags: ["regex", "findall"]
+output_spacing: fields
 statement: |
   从输入读一段文字，**用 re.findall** 找出所有邮箱地址，按出现顺序每行输出一个。
 

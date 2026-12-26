@@ -2,6 +2,7 @@ title: "安全除法"
 topic: "08_files_exceptions"
 difficulty: 1
 tags: ["try-except", "ZeroDivisionError"]
+output_spacing: numeric
 statement: |
   从标准输入读两个空格分隔的整数 a b，输出 a/b 的整数除法（向下取整 `//`）。
   如果 b 是 0（抛 ZeroDivisionError），输出 `cannot divide by zero`。

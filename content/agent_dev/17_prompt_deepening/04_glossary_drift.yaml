@@ -1,0 +1,31 @@
+title: "用 GLOSSARY.md 根治命名漂移"
+topic: "17_prompt_deepening"
+difficulty: 3
+tags: ["agent_dev", "glossary", "self_check"]
+judge_mode: "self_check"
+hints:
+  - "同一个业务概念在数据库、API 和前端各起一个名字，会导致 AI 跨文件检索漏项。"
+  - "词汇表应包含：唯一标准名、一句话定义、明确禁用的同义旧词。"
+statement: |
+  在一个学习平台项目里，三个不同会话让 AI 分别写了三段代码：
+  - 数据库表把“用户提交一次练习”叫 `attempt`；
+  - API 接口把它叫 `submission`；
+  - 前端状态和统计报告把它叫 `record` 和 `trial`。
+
+  后来让 AI“统计某用户今天失败的提交数”，它只搜了 `submission`，漏掉了 `attempt` 表里的历史数据。
+  为什么 `GLOSSARY.md` 能低成本解决这类问题？选出最核心的机制，并为这个概念写一条标准词汇表条目。
+starter_code: ""
+checkpoint:
+  options:
+    - "强制把所有英文变量都改成中文拼音，减少翻译误差"
+    - "为每个核心领域概念约定唯一标准词、精确定义及禁用别名，让后续代码、测试与对话共用同一语言"
+    - "把整个数据库表结构和全部函数源码抄进 AGENTS.md"
+  correct: 1
+rubric:
+  - "说明术语漂移如何导致 Agent 检索漏项和跨模块语义错位"
+  - "为该概念定出唯一标准术语与清晰的一句话边界定义"
+  - "显式列出应避免混用的别名（如 submission/record/trial）或与相近概念的区分"
+reference_answer: |
+  选第 2 项。
+  标准词汇表条目示例：
+  - **Attempt（作答提交）**：用户在某道练习上触发一次判题并落库的完整记录（数据库、API、前端与测试统一使用 `attempt`，不再混用 `submission` / `record` / `trial`；未提交的编辑器暂存内容单独称为 **Draft（草稿）**）。

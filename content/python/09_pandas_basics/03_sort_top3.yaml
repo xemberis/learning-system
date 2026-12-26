@@ -2,6 +2,7 @@ title: "按分数降序前 3"
 topic: "09_pandas_basics"
 difficulty: 2
 tags: ["pandas", "sort", "head"]
+output_spacing: fields
 statement: |
   对 DataFrame 按 score 降序排，取**前 3 名**的 name，每行一个输出。
 

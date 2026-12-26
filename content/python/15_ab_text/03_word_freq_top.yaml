@@ -2,11 +2,12 @@ title: "Counter 词频 Top-3"
 topic: "15_ab_text"
 difficulty: 1
 tags: ["counter", "text"]
+output_spacing: top_words
 statement: |
   文本 `text = "the quick brown fox jumps over the lazy dog the fox"`
   请用 `Counter` 输出**出现次数最多的 3 个**单词，每行 `单词 次数`。
 
-  期望：
+  第三名有多个并列单词，任选一个即可。示例：
   ```
   the 3
   fox 2

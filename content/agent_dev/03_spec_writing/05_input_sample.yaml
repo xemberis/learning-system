@@ -5,13 +5,13 @@ tags: ["spec", "sample"]
 statement: |
   Spec 里贴**真实数据样本**比纯文字描述好 10 倍。
   请把这段 spec 字典里的 `input_sample` 字段填上一段 csv 的前 2 行（date,product,amount + 1 条数据），
-  输出 `input_sample` 的字符数（应 > 30）。
+  样本长度需超过 30 个字符。保留下方的检查，符合长度要求时程序输出 `1`。
 starter_code: |
   spec = {
       "input": "csv",
       "input_sample": """
   ...
-  """  # 在这里填一段含 header 的 csv 样本（≥ 30 字符）
+  """  # 在这里填一段含 header 的 csv 样本（超过 30 个字符）
   }
   print(int(len(spec["input_sample"]) > 30))
 expected_output: |

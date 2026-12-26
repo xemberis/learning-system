@@ -2,12 +2,13 @@ title: "把乱七八糟的部门名统一"
 topic: "24_real_world_data"
 difficulty: 3
 tags: ["pandas", "cleaning", "real-data"]
+output_spacing: fields
 statement: |
   `department` 列写得乱七八糟：有 `Sales`、`sales `（带空格）、`HR`、`hr`……
   其实是同一个部门，只是大小写和空格不统一。
 
   请先**去掉首尾空格、再把首字母大写**（`str.strip().str.title()`），
-  然后输出清洗后**有几个不同的部门**——按字母顺序，每行一个部门名。
+  然后输出清洗后**不重复的部门名**——按字母顺序，每行一个部门名。
 
   期望输出 Engineering / Hr / Sales。
 starter_code: |

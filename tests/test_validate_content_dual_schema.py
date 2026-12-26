@@ -72,6 +72,28 @@ def test_paths_schema_illegal_blocked(tmp_path):
     assert "topics" in joined and "description" in joined
 
 
+def test_selected_exercises_validate_even_when_scan_only_checks_paths(tmp_path):
+    path = PATHS_LEGAL.replace('topics:\n      - "python/01_basics"',
+                               'problem_ids:\n      - "python/01_basics/legal"')
+    _write(tmp_path, "content/paths/selected.yaml", path)
+    _write(tmp_path, "content/python/01_basics/legal.yaml", EXERCISE_LEGAL)
+    _, _, _, issues, _ = scan(domain_filter={"paths"}, content_dir=str(tmp_path / "content"))
+    assert issues == []
+
+
+def test_selected_exercises_reject_missing_and_invalid_ids(tmp_path):
+    path = PATHS_LEGAL.replace(
+        'topics:\n      - "python/01_basics"',
+        'problem_ids:\n      - "python/01_basics/missing"\n      - "python/../invalid"',
+    )
+    _write(tmp_path, "content/paths/selected.yaml", path)
+    _, _, _, issues, _ = scan(domain_filter={"paths"}, content_dir=str(tmp_path / "content"))
+    assert len(issues) == 2
+    assert all(issue["severity"] == "error" for issue in issues)
+    assert "题目不存在 python/01_basics/missing" in issues[0]["message"]
+    assert "格式无效" in issues[1]["message"]
+
+
 def test_exercise_schema_legal_passes(tmp_path):
     _write(tmp_path, "content/python/01_basics/legal.yaml", EXERCISE_LEGAL)
     _, parse_errors, field_issues, path_issues, _ = scan(
@@ -94,7 +116,7 @@ def test_exercise_schema_illegal_blocked(tmp_path):
 def test_real_repo_paths_clean_under_dual_schema():
     """现仓守卫：content/paths/ 6 件在路径定义 schema 下零 ERROR 零 WARN。"""
     files, parse_errors, _, path_issues, _ = scan(domain_filter={"paths"})
-    assert len(files) == 6
+    assert len(files) == 7
     assert parse_errors == []
     assert [i for i in path_issues if i["severity"] == "error"] == []
     assert [i for i in path_issues if i["severity"] == "warn"] == []

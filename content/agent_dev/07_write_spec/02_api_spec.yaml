@@ -13,7 +13,7 @@ starter_code: ""
 rubric:
   - "明确了 HTTP 方法和路径（如 POST /api/register）"
   - "给出了请求 body 的字段和类型（username, password, email 等）"
-  - "列出了成功和失败的响应格式（至少 200 + 2 种错误码）"
+  - "列出了成功的 2xx 响应，以及至少两种失败情形。可用不同的 HTTP 错误状态码，也可用同一状态码加可区分的业务错误码"
   - "说明了校验规则（密码长度、邮箱格式等）"
 reference_answer: |
   POST /api/register

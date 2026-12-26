@@ -2,6 +2,7 @@ title: "解释 R² 值"
 topic: "22_statsmodels"
 difficulty: 2
 tags: ["statsmodels", "r-squared"]
+output_spacing: structured
 statement: |
   用 statsmodels 对以下数据拟合线性回归并输出 R² 值（保留 4 位小数）：
 
@@ -18,7 +19,7 @@ starter_code: |
 
   # 拟合并输出 R²
 expected_output: |
-  R² = 0.9994
+  R² = 0.9992
 hints:
   - "model.rsquared 获取 R² 值"
   - "f'{model.rsquared:.4f}' 保留 4 位小数"

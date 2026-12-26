@@ -2,6 +2,7 @@ title: "各部门平均敬业度（清洗后再算）"
 topic: "24_real_world_data"
 difficulty: 4
 tags: ["pandas", "groupby", "real-data"]
+output_spacing: structured
 statement: |
   这是一道**综合题**——把前面学的清洗连起来，再做真正的分析。
 
@@ -32,10 +33,10 @@ starter_code: |
   df = pd.read_csv(io.StringIO(DATA))
   # 在下面写代码：去重 -> 规范部门 -> 删缺失 -> 各部门平均 engagement（2位小数，按部门排序）
 expected_output: |
-  Engineering: 2.0
-  Hr: 3.5
+  Engineering: 2.00
+  Hr: 3.50
   Sales: 4.33
 hints:
   - "顺序：df.drop_duplicates() -> str.strip().str.title() -> dropna(subset=['engagement'])"
   - "df.groupby('department')['engagement'].mean().round(2).sort_index()"
-  - "遍历结果：for dept, val in g.items(): print(f'{dept}: {val}')"
+  - "遍历结果：for dept, val in g.items(): print(f'{dept}: {val:.2f}')"

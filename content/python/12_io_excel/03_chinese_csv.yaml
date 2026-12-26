@@ -2,6 +2,7 @@ title: "中文 csv 写后读"
 topic: "12_io_excel"
 difficulty: 2
 tags: ["csv", "utf-8", "encoding"]
+output_spacing: fields
 statement: |
   把含中文的数据 `[("张三", 90), ("李四", 75), ("王五", 88)]` 写到 `cn.csv`（utf-8），
   再读出来输出每行 `姓名 分数`，按原顺序，每行一个。

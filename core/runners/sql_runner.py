@@ -14,72 +14,51 @@ _SETUP_ALLOWED_RE = re.compile(
 )
 
 
-def _split_sql_statements(sql: str) -> list:
-    """按分号切 SQL 语句，忽略字符串字面量、方括号引用与注释内的分号。
+# 同一份词法规则用于语句计数和排序检查。只在引号、标识符及注释之外
+# 解释分号与括号，保留空白供首词和 setup_sql 的白名单检查使用。
+_SQL_TOKEN = re.compile(
+    r"""--[^\n]*|/\*[\s\S]*?(?:\*/|\Z)"""
+    r"""|'(?:''|[^'])*(?:'|\Z)|"(?:""|[^"])*(?:"|\Z)"""
+    r"""|\x60(?:\x60\x60|[^\x60])*(?:\x60|\Z)|\[[^\]]*(?:\]|\Z)"""
+    r"""|[\w$]+|\s+|."""
+)
 
-    -- 行注释与 /* */ 块注释是合法 SQL：此前不识别会导致
-    "SELECT 1; -- 说明" 被误切为两条语句而误拒。
-    """
+
+def _sql_tokens(sql: str):
+    for match in _SQL_TOKEN.finditer(sql):
+        token = match.group()
+        # SELECT/*...*/1 中注释相当于一个空格，不能把两侧的词黏起来。
+        yield " " if token.startswith(("--", "/*")) else token
+
+
+def _split_sql_statements(sql: str) -> list:
+    """按分号切分，忽略字符串、引用标识符和注释内的分号。"""
     out, buf = [], []
-    in_single = False
-    in_double = False
-    in_bracket = False
-    in_line_comment = False
-    in_block_comment = False
-    i = 0
-    n = len(sql)
-    while i < n:
-        ch = sql[i]
-        nxt = sql[i + 1] if i + 1 < n else ""
-        if in_line_comment:
-            if ch == "\n":
-                in_line_comment = False
-            # 注释内容丢弃，不进入 buf
-        elif in_block_comment:
-            if ch == "*" and nxt == "/":
-                in_block_comment = False
-                i += 2
-                continue
-        elif in_single:
-            if ch == "'":
-                if i + 1 < n and sql[i+1] == "'":
-                    buf.append("''"); i += 2; continue
-                in_single = False; buf.append(ch)
-            else:
-                buf.append(ch)
-        elif in_double:
-            if ch == '"':
-                in_double = False; buf.append(ch)
-            else:
-                buf.append(ch)
-        elif in_bracket:
-            if ch == ']':
-                in_bracket = False; buf.append(ch)
-            else:
-                buf.append(ch)
+    for token in _sql_tokens(sql):
+        if token == ";":
+            out.append("".join(buf))
+            buf = []
         else:
-            if ch == "-" and nxt == "-":
-                in_line_comment = True
-                i += 2
-                continue
-            elif ch == "/" and nxt == "*":
-                in_block_comment = True
-                i += 2
-                continue
-            elif ch == "'":
-                in_single = True; buf.append(ch)
-            elif ch == '"':
-                in_double = True; buf.append(ch)
-            elif ch == '[':
-                in_bracket = True; buf.append(ch)
-            elif ch == ";":
-                out.append("".join(buf)); buf = []
-            else:
-                buf.append(ch)
-        i += 1
-    if buf:
-        out.append("".join(buf))
+            buf.append(token)
+    out.append("".join(buf))
     return [s.strip() for s in out if s.strip()]
+
+
+def has_outer_order_by(sql: str) -> bool:
+    """已由 SQLite 解析成功的查询是否对最终结果排序？排除窗口、CTE 和子查询。"""
+    depth = 0
+    after_order = False
+    for token in _sql_tokens(sql):
+        if token.isspace():
+            continue
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        if depth == 0 and after_order and token.upper() == "BY":
+            return True
+        after_order = depth == 0 and token.upper() == "ORDER"
+    return False
 
 
 def _validate_setup_sql(setup_sql: str) -> Optional[str]:
@@ -122,7 +101,8 @@ class SQLRunner(BaseRunner):
             return blocked
         t0 = time.time()
 
-        if not (code or "").strip():
+        statements = _split_sql_statements(code or "")
+        if not statements:
             return RunResult(
                 ok=False, stdout="", stderr="请输入 SQL 查询再提交。",
                 timed_out=False, exit_code=None, error_kind="runtime",
@@ -130,7 +110,7 @@ class SQLRunner(BaseRunner):
             )
 
         # 检测多语句（识别字符串字面量/注释内的分号，避免误判）
-        if len(_split_sql_statements(code)) > 1:
+        if len(statements) > 1:
             return RunResult(
                 ok=False, stdout="", stderr="本练习只支持一条 SQL 语句，请去掉多余的分号。",
                 timed_out=False, exit_code=None, error_kind="runtime",
@@ -138,7 +118,7 @@ class SQLRunner(BaseRunner):
             )
 
         # 首词预检：明显非查询语句提前拒绝，给更友好的错误
-        if not _QUERY_FIRST_WORD_RE.match(code):
+        if not _QUERY_FIRST_WORD_RE.match(statements[0]):
             return RunResult(
                 ok=False, stdout="", stderr=_AUTHORIZER_DENY_MSG,
                 timed_out=False, exit_code=None, error_kind="runtime",
@@ -204,7 +184,7 @@ class SQLRunner(BaseRunner):
                     stdout += f"\n[... 结果集过大，仅显示前 {self._MAX_ROWS} 行]"
                 from core.runners.python_runner import _truncate as _tr, MAX_STDOUT_BYTES
                 stdout = _tr(stdout.encode("utf-8", errors="replace"), MAX_STDOUT_BYTES).decode("utf-8", errors="replace")
-                return RunResult(
+                res = RunResult(
                     ok=True,
                     stdout=stdout,
                     stderr="",
@@ -214,6 +194,9 @@ class SQLRunner(BaseRunner):
                     rows=rows,
                     elapsed_ms=int((time.time() - t0) * 1000),
                 )
+                # Keep RunResult dataclass fields strictly to the documented 8; attach column headers out-of-band.
+                setattr(res, "_headers", headers)
+                return res
             finally:
                 timer.cancel()
         except sqlite3.OperationalError as e:

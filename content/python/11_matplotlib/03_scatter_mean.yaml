@@ -2,6 +2,7 @@ title: "散点图并输出平均"
 topic: "11_matplotlib"
 difficulty: 2
 tags: ["plot", "scatter"]
+output_spacing: numeric
 statement: |
   数据：x=[1,2,3,4,5], y=[2,4,5,4,6]。画散点图保存到 `scatter.png`，并输出 y 的均值（保留 1 位小数）。
 

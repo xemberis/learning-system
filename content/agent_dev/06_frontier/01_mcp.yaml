@@ -4,7 +4,7 @@ difficulty: 1
 tags: ["frontier", "mcp"]
 statement: |
   MCP 是 Anthropic 推的让 LLM 接外部工具的标准协议。
-  请输出它的**英文全称**（3 个单词，每个首字母大写，空格分隔）。
+  请输出它的**英文全称**（3 个单词，空格分隔，大小写不限）。
 
   期望：`Model Context Protocol`。
 starter_code: |

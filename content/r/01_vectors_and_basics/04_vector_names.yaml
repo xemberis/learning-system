@@ -6,7 +6,7 @@ judge_mode: run
 statement: |
   创建向量 `scores <- c(85, 92, 78)`，
   用 `names()` 设定名称为 Alice/Bob/Charlie，
-  然后输出 `scores["Bob"]`。
+  然后输出 `scores["Bob"]`。可用 `print()` 保留 Bob 标签，或用 `cat()` 只输出分数。
 
 expected_output: |
   Bob

@@ -311,11 +311,12 @@ class TestMissingCapsLedgerPin:
         """覆盖面自证：先证明"扫过几份文件"，再谈"扫到 0 处"（纪律 §五.6）。
 
         实况：`core/runners/__init__.py` 是 0 字节空件，计入分母会让
-        "每份都读到了内容"这条自证恒假 ⇒ 分母只算非空件（现值 8 份）。
+        "每份都读到了内容"这条自证恒假 ⇒ 分母只算非空件。
         """
         all_files = sorted({p for g in _CAP_SCAN_GLOBS for p in REPO.glob(g) if p.is_file()})
         assert len(all_files) == len(_CAP_SCAN_FILES) + 1, all_files  # 只允许那一份空 __init__
-        assert len(_CAP_SCAN_FILES) >= 7, _CAP_SCAN_FILES
+        assert {"config.py", "base.py", "error_feedback.py", "python_runner.py",
+                "r_runner.py", "sql_runner.py"} <= {f.name for f in _CAP_SCAN_FILES}
         assert all(f.read_text(encoding="utf-8").strip() for f in _CAP_SCAN_FILES)
 
     def test_no_cpu_memory_or_process_count_cap_is_implemented(self):
@@ -365,17 +366,16 @@ class TestMissingCapsLedgerPin:
 
 
 class TestCapsSingleSource:
-    """正向钉子：既有限额**只有一处定义**，四语言 runner 共用（防限额漂移）。"""
+    """Python 与 R 共享同一处字节限额定义。"""
 
-    def test_r_and_cpp_runners_import_the_python_byte_caps(self):
+    def test_r_runner_imports_the_python_byte_caps(self):
         py = (REPO / "core" / "runners" / "python_runner.py").read_text(encoding="utf-8")
         assert "MAX_STDOUT_BYTES = 1_000_000" in py
         assert "MAX_STDERR_BYTES = 100_000" in py
         assert "_MAX_STDIN_BYTES = 1_000_000" in py
-        for lang in ("r_runner", "cpp_runner"):
-            src = (REPO / "core" / "runners" / f"{lang}.py").read_text(encoding="utf-8")
-            assert "MAX_STDOUT_BYTES, MAX_STDERR_BYTES" in src, lang
-            assert "python_runner import" in src, lang
+        src = (REPO / "core" / "runners" / "r_runner.py").read_text(encoding="utf-8")
+        assert "MAX_STDOUT_BYTES, MAX_STDERR_BYTES" in src
+        assert "python_runner import" in src
 
     def test_byte_cap_values_are_the_documented_ones(self):
         assert (MAX_STDOUT_BYTES, MAX_STDERR_BYTES, _MAX_STDIN_BYTES) == (

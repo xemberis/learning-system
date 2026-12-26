@@ -2,6 +2,7 @@ title: "求 1+2+...+N"
 topic: "03_loops"
 difficulty: 1
 tags: ["for", "sum"]
+output_spacing: numeric
 statement: |
   从标准输入读一个正整数 `N`，输出 `1 + 2 + 3 + ... + N` 的值。
 

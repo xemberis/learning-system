@@ -2,6 +2,7 @@ title: "布尔索引筛选数组"
 topic: "20_numpy_basics"
 difficulty: 3
 tags: ["numpy", "filter", "boolean"]
+output_spacing: fields
 statement: |
   给定员工年薪数组 `salaries = np.array([35000, 42000, 58000, 71000, 39000, 65000])`，
   用布尔索引筛选出**年薪超过 50000** 的值，打印结果数组。

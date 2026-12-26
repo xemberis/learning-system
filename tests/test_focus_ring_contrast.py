@@ -2,7 +2,7 @@
 """l930-08：焦点环对比度静态哨兵（l927-43 遗留 2 的 tests/ 实装，零生产码改动）。
 
 三条口径（承 l927-43-recolor.md 第四节，复算器形状照搬、从磁盘声明取值而非抄表）：
-  ① 按 CSS 规则块取值：ui/styles.py 里 `outline: 3px solid #4547B9 !important; outline-offset: 2px;`
+  ① 按 CSS 规则块取值：ui/styles.py 里 `outline: 3px solid #174B3D !important; outline-offset: 2px;`
      恰好 3 处（分组选择器跨行 ⇒ 按规则块切、不按行锚——前置档第七节①的坑）；
   ② 浅色面全集断言对比度 min ≥ 3.0（sRGB 编码域 source-over 合成＋WCAG 相对亮度，
      offset 2px ⇒ 比较对象＝父面；假想深底 #172033 本仓无载体，不计入达标判据）；
@@ -17,13 +17,13 @@ from pathlib import Path
 STYLES = Path(__file__).resolve().parent.parent / "ui" / "styles.py"
 
 # 在册浅色 token（styles.py :15-21 一带的声明，测试从磁盘现取）
-TOKEN_SURFACES = ["--bg", "--surface", "--surface-muted", "--primary-soft"]
+TOKEN_SURFACES = ["--bg", "--surface", "--surface-muted", "--primary-soft", "--sidebar-bg", "--hover-bg"]
 # 两处硬编码浅色面（侧栏 :77／hover :197——前置档遗留 3 登记的"不在 token 里"小债，值静态）
 HARDCODED_SURFACES = ["#F8F8FC", "#F8F8FF"]
 # 假想深底（无载体，只进反向自证与备注，不进达标判据）
 HYPOTHETICAL_DARK = (0x17, 0x20, 0x33)
 
-RING_NEW = (0x45, 0x47, 0xB9)          # #4547B9（档 A 实色）
+RING_NEW = (0x17, 0x4B, 0x3D)          # #174B3D（档 A 实色）
 RING_OLD_BASE = (91, 91, 214)          # 旧 rgba(91, 91, 214, .28) 的基色
 OLD_ALPHA = 0.28
 
@@ -62,7 +62,7 @@ def _ring_blocks(text: str):
 
 
 def _primary_dark_from_disk():
-    """环色单源现取：--primary-dark token（l930-21 班已把字面 #4547B9 等价替换为 var 引用，
+    """环色单源现取：--primary-dark token（l930-21 班已把字面 #174B3D 等价替换为 var 引用，
     计算值同值；哨兵从 token 声明解析，改 token 即改判据对象）。"""
     m = re.search(r"--primary-dark\s*:\s*(#[0-9A-Fa-f]{6})", _styles_text())
     assert m, "--primary-dark token 声明缺失"
@@ -70,14 +70,14 @@ def _primary_dark_from_disk():
 
 
 def test_rule_blocks_three_occurrences_with_new_ring():
-    """口径①：焦点环声明按规则块计恰好 3 处，环色全部走 --primary-dark（解析值=#4547B9）。"""
+    """口径①：焦点环声明按规则块计恰好 3 处，环色全部走 --primary-dark（解析值=#174B3D）。"""
     text = _styles_text()
     blocks = _ring_blocks(text)
     assert len(blocks) == 3, f"焦点环规则块应恰 3 处，实得 {len(blocks)}"
     dark = _primary_dark_from_disk()
-    assert dark == RING_NEW, f"--primary-dark 应为 #4547B9（档 A 实色），现值 {dark}"
+    assert dark == RING_NEW, f"--primary-dark 应为 #174B3D（档 A 实色），现值 {dark}"
     for block in blocks:
-        assert "var(--primary-dark)" in block or "#4547B9" in block,             f"规则块环色应引用 --primary-dark（或字面 #4547B9）：{block.strip()[:120]}"
+        assert "var(--primary-dark)" in block or "#174B3D" in block,             f"规则块环色应引用 --primary-dark（或字面 #174B3D）：{block.strip()[:120]}"
     # 旧串归零（l927-43 的声明计数自证口径）
     assert text.count("rgba(91, 91, 214, .28)") == 0, "旧 rgba 环色应已归零"
 

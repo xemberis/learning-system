@@ -2,9 +2,11 @@ title: "用变量存名字并打招呼"
 topic: "01_hello_and_vars"
 difficulty: 1
 tags: ["io", "variables", "starter"]
+output_spacing: after_comma
 statement: |
-  请定义一个变量 `name`，把你的英文名（用 `"Python"` 即可）存进去，
+  请定义一个变量 `name`，把本题指定的名字 `"Python"` 存进去，
   然后用 `print` 输出一行：`Hello, Python!`（把变量和固定字符串拼接）。
+  逗号后建议留一个空格。逗号后和行首、行尾的空格数量不影响通过。
 starter_code: |
   # 定义变量 name
 

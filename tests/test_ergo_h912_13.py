@@ -9,13 +9,23 @@ PAGES = Path(__file__).resolve().parents[1] / "ui" / "pages"
 STYLES = Path(__file__).resolve().parents[1] / "ui" / "styles.py"
 
 
-def test_home_overview_renders_before_hero_blocks():
-    """修复①：总览区块先于 hero/下一步/路径卡渲染（首屏优先露数据）。"""
+def test_home_first_screen_prioritizes_next_action_over_summary():
+    """The direct daily action precedes passive totals; path discovery remains below both."""
     src = (PAGES / "home.py").read_text(encoding="utf-8")
-    overview = src.index('section_title("总览")')
+    overview = src.index('section_title("学习总览")')
     next_action = src.index("_render_next_action(dao")
     path_cards = src.index("_render_path_cards()")
-    assert overview < next_action < path_cards
+    assert next_action < overview < path_cards
+
+
+def test_breakpoints_render_valid_units(monkeypatch):
+    import ui.styles as styles
+    captured = []
+    monkeypatch.setattr(styles.st, "markdown", lambda css, **kwargs: captured.append(css))
+    styles.inject()
+    css = captured[0]
+    assert "(max-width: 1280px)" in css and "(max-width: 900px)" in css
+    assert "pxpx" not in css
 
 
 def test_dashboard_column_cap_and_1280_breakpoint():

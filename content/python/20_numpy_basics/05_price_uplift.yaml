@@ -2,6 +2,7 @@ title: "整列调价并保留小数"
 topic: "20_numpy_basics"
 difficulty: 3
 tags: ["numpy", "arithmetic", "format"]
+output_spacing: structured
 statement: |
   四个商品的现价 `prices = np.array([100.0, 120.0, 90.0, 150.0])`。
   商家决定**全线上调 8%**（即每个价格乘 1.08），按行依次打印调价后的四个价格

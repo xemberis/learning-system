@@ -2,9 +2,9 @@
 """home _render_next_action 三区补测（l918-18）。
 
 现有测试整体 monkeypatch 掉 _render_next_action（test_ui_behavior.py:395），三分支零覆盖：
-  ①新手区（grand_solved=0）：诊断引导＋「做学习诊断」按钮置 route=diagnostic；
+  ①新手区（grand_attempted=0）：诊断引导＋「做学习诊断」按钮置 route=diagnostic；
   ②继续学习区 plan 空：「当前课程已全部完成」；
-  ③无复习（due+mistakes=0）：「今天没有待复习任务 ✓」；
+  ③错题与到期复习均为零：「今天没有待复习任务 ✓」；
   ④三区正常态：推荐卡＋复习计数＋进展聚合。
 基类 FakeStreamlit 的 button 桩只按 label 返回值不落 calls → 按钮断言走
 buttons={label: True}＋副作用（route/navigate）。只加测试不改页面代码。
@@ -32,8 +32,9 @@ class HomeFake(FakeStreamlit):
 
 def _dao(due=0, mistakes=0, streak=5):
     dao = MagicMock()
-    dao.get_due_reviews.return_value = [{"id": i} for i in range(due)]
+    dao.current_due_dates.return_value = {("python", str(i)): "2000-01-01" for i in range(due)}
     dao.list_mistakes.return_value = [{"id": i} for i in range(mistakes)]
+    dao.summary_by_lang.return_value = {"python": {"wrong": mistakes}}
     dao.daily_streak.return_value = streak
     return dao
 
@@ -42,10 +43,10 @@ def _patch_st(monkeypatch, fake):
     monkeypatch.setattr(home_page, "st", fake)
 
 
-def test_新手区_grand_solved_0_诊断按钮置route(monkeypatch):
+def test_新手区_grand_attempted_0_诊断按钮置route(monkeypatch):
     fake = HomeFake(buttons={"做学习诊断": True})
     _patch_st(monkeypatch, fake)
-    home_page._render_next_action(_dao(), grand_solved=0)
+    home_page._render_next_action(_dao(), grand_attempted=0)
     markdowns = [str(c[1][0]) for c in fake.calls if c[0] == "markdown"]
     assert any("学习诊断" in m and "第一次来" in m for m in markdowns), "新手区应显示诊断引导"
     assert fake.session_state["route"] == "diagnostic", "「做学习诊断」按钮应置 route"
@@ -56,7 +57,7 @@ def test_新手区_直接开始python_走navigate(monkeypatch):
     _patch_st(monkeypatch, fake)
     navigated = []
     monkeypatch.setattr(home_page, "navigate_to_problem", lambda *a, **kw: navigated.append(a))
-    home_page._render_next_action(_dao(), grand_solved=0)
+    home_page._render_next_action(_dao(), grand_attempted=0)
     assert navigated and navigated[0][0] == "python", "「直接开始 Python」应导航 python"
 
 
@@ -66,7 +67,7 @@ def test_继续学习区_plan空_显示全部完成(monkeypatch):
     monkeypatch.setattr(home_page, "recommend", lambda n=1, dao=None: [])
     import core.achievements as ach
     monkeypatch.setattr(ach, "get_progress_summary", lambda dao: {"earned": 0, "total": 22})
-    home_page._render_next_action(_dao(), grand_solved=10)
+    home_page._render_next_action(_dao(), grand_attempted=10)
     markdowns = [str(c[1][0]) for c in fake.calls if c[0] == "markdown"]
     assert any("当前课程已全部完成" in m for m in markdowns)
 
@@ -78,17 +79,15 @@ def test_复习区_全零显示无任务_非零显示计数(monkeypatch):
     monkeypatch.setattr(home_page, "recommend", lambda n=1, dao=None: [])
     import core.achievements as ach
     monkeypatch.setattr(ach, "get_progress_summary", lambda dao: {"earned": 0, "total": 22})
-    home_page._render_next_action(_dao(due=0, mistakes=0), grand_solved=10)
+    home_page._render_next_action(_dao(due=0, mistakes=0), grand_attempted=10)
     captions = [str(c[1][0]) for c in fake.calls if c[0] == "caption"]
     assert any("今天没有待复习任务" in c for c in captions)
     # 非零：due 3 + mistakes 2 = 5
     fake2 = HomeFake()
     _patch_st(monkeypatch, fake2)
-    home_page._render_next_action(_dao(due=3, mistakes=2), grand_solved=10)
+    home_page._render_next_action(_dao(due=7, mistakes=2), grand_attempted=10, wrong_count=2)
     markdowns = [str(c[1][0]) for c in fake2.calls if c[0] == "markdown"]
-    assert any("5** 题待复习" in m for m in markdowns), "Zone2 计数=due3+mistakes2"
-    caps = [str(c[1][0]) for c in fake2.calls if c[0] == "caption"]
-    assert any("错题 2" in c and "到期 3" in c for c in caps)
+    assert any("到期复习 7 道 · 错题 2 道" in m for m in markdowns)
 
 
 def test_三区正常态_推荐卡与进展聚合(monkeypatch):
@@ -99,7 +98,7 @@ def test_三区正常态_推荐卡与进展聚合(monkeypatch):
     monkeypatch.setattr(home_page, "recommend", lambda n=1, dao=None: plan)
     import core.achievements as ach
     monkeypatch.setattr(ach, "get_progress_summary", lambda dao: {"earned": 6, "total": 22})
-    home_page._render_next_action(_dao(streak=5), grand_solved=10)
+    home_page._render_next_action(_dao(streak=5), grand_attempted=10)
     markdowns = [str(c[1][0]) for c in fake.calls if c[0] == "markdown"]
     assert any("两数之和" in m and "难度 2" in m for m in markdowns), "Zone1 应渲染推荐卡"
     assert any("连续 **5** 天" in m for m in markdowns), "streak>=3 显示「连续」"

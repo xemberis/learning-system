@@ -1,22 +1,28 @@
 title: "各部门离职率排名"
 topic: "12_people_analytics"
 difficulty: 3
-tags: ["turnover", "join", "rank"]
+tags: ["turnover", "group-by", "rank"]
 statement: |
-  `employees` 表有 `department` 和 `status` 列（'active' 或 'left'）。
-  输出各部门的离职率（left 占比），列名 `department` 和 `turnover_rate`（百分比保留 1 位小数），按离职率降序。
+  `employees(id, department, status)` 每行对应一名员工。状态是 `active` 或 `left`，部门和状态均非空。
+  计算各部门在这份快照中的离职员工占比。分子为状态是 `left` 的人数，分母为该部门的全部员工数。
+  输出 `department`、`turnover_rate` 两列。占比换算成百分数并保留一位小数，按百分数从高到低排列。
+  显示的百分数相同时，部门先后不限。
+  这个练习采用快照口径，若要分析某个期间的离职率，需要另行约定期间和分母。
 starter_code: |
-  -- SELECT department,
-  --   ROUND(100.0 * SUM(CASE WHEN status = 'left' THEN 1 ELSE 0 END) / COUNT(*), 1) AS turnover_rate
-  -- FROM employees ...
+  -- 写出查询，列出部门名和该部门的离职员工占比
 setup_sql: |
-  CREATE TABLE employees (id INTEGER, department TEXT, status TEXT);
-  INSERT INTO employees VALUES (1,'eng','active'),(2,'eng','left'),(3,'hr','active'),(4,'hr','active'),(5,'sales','left'),(6,'sales','left');
+  CREATE TABLE employees (id INTEGER, department TEXT NOT NULL, status TEXT NOT NULL);
+  INSERT INTO employees VALUES
+    (1,'eng','active'),(2,'eng','left'),(3,'eng','active'),
+    (4,'hr','active'),(5,'hr','active'),
+    (6,'sales','left'),(7,'sales','left'),(8,'sales','active');
 expected_rows:
-  - ["sales", 100.0]
-  - ["eng", 50.0]
+  - ["sales", 66.7]
+  - ["eng", 33.3]
   - ["hr", 0.0]
+sql_decimal_columns: [1]
+sql_tie_columns: [1]
 hints:
-  - "离职率 = left 人数 / 部门总人数，CASE WHEN status = 'left' 计数"
-  - "ROUND(..., 1) 保留 1 位小数；用 100.0 避免整数除法"
-  - "降序排列：100.0 的组在前、0.0 的组在后"
+  - "按 department 分组。CASE WHEN 可以将离职行记为 1，其他行记为 0。"
+  - "分母使用组内全部员工。百分数计算时使用小数，避免整数除法。"
+  - "对百分数四舍五入，并在最外层写排序。"

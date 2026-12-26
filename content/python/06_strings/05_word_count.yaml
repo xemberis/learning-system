@@ -2,6 +2,7 @@ title: "统计单词数"
 topic: "06_strings"
 difficulty: 2
 tags: ["split"]
+output_spacing: numeric
 statement: |
   从标准输入读一行英文句子，输出单词个数（按**空白**分隔，连续多个空格当一个分隔符）。
 

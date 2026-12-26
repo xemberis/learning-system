@@ -2,11 +2,12 @@ title: "独立样本 t 检验"
 topic: "13_scipy_stats"
 difficulty: 2
 tags: ["scipy", "ttest_ind"]
+output_spacing: numeric
 statement: |
   A 组 [85,92,78,88,95]、B 组 [72,68,75,82,70]。
-  用 `ttest_ind` 检验两组均值有无显著差异，输出 p 值（4 位小数）。
+  用 `ttest_ind` 的默认双侧等方差检验比较两组均值，输出 p 值（4 位小数）。
 
-  应该是 0.0030（差异极显著）。
+  应该是 0.0059（差异极显著）。
 starter_code: |
   from scipy import stats
 

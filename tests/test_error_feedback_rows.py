@@ -26,7 +26,6 @@ import pytest
 from core.judge import _error_summary, _row_feedback, judge
 from core.progress import ProgressDAO
 from core.runners import error_feedback as ef
-from core.runners.cpp_runner import CppRunner
 from core.runners.python_runner import PythonRunner
 from core.runners.r_runner import RRunner
 from core.runners.sql_runner import SQLRunner
@@ -195,12 +194,11 @@ def test_超时话术单源_每处都带上预算秒数():
     assert "编译超时" in ef.timeout_message("编译", 7)
 
 
-def test_四个runner的超时文案都走单源函数():
-    import core.runners.cpp_runner as cpp
+def test_三个runner的超时文案都走单源函数():
     import core.runners.python_runner as py
     import core.runners.r_runner as rr
     import core.runners.sql_runner as sq
-    for name, mod in {"cpp": cpp, "python": py, "r": rr, "sql": sq}.items():
+    for name, mod in {"python": py, "r": rr, "sql": sq}.items():
         text = open(mod.__file__, encoding="utf-8").read()
         assert "timeout_message(" in text, f"{name} 的超时文案没走单源函数"
     # 端到端：真跑一次 python 超时，报文里必须读得回预算秒数

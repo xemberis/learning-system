@@ -2,6 +2,7 @@ title: "TF-IDF 词典大小"
 topic: "15_ab_text"
 difficulty: 3
 tags: ["sklearn", "tfidf"]
+output_spacing: numeric
 statement: |
   3 个文档：
   ```
@@ -9,7 +10,7 @@ statement: |
    "Python is great for data analysis",
    "Java and python are different"]
   ```
-  用 `TfidfVectorizer` 构建 TF-IDF 矩阵，输出**词典大小**（应为 12——所有不同词数）。
+  用 `TfidfVectorizer` 构建 TF-IDF 矩阵，输出**词典大小**（应为 12，默认分词会忽略单字母 I）。
 starter_code: |
   from sklearn.feature_extraction.text import TfidfVectorizer
 

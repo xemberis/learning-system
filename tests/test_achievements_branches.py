@@ -18,7 +18,7 @@ from core.progress import ProgressDAO
 
 def _fake_load(lang, content_dir=None):
     fake_topic = Topic(slug="01_x", title="X", lesson_md="# X", problems=[
-        Problem(id="python/01_x/p1", title="t", topic="x", difficulty=1, tags=[],
+        Problem(id=f"{lang}/01_x/p1", title="t", topic="x", difficulty=1, tags=[],
                 statement="s", starter_code="c", expected_output="o")])
     return [fake_topic]
 
@@ -47,9 +47,9 @@ def stubbed_env(monkeypatch):
 
 def _seed_three_langs(dao: ProgressDAO):
     """python / sql / agent_dev 各过 1 题 → 触发三个 *_half 与 multi_lang 前提。"""
-    dao.record_attempt_and_status("python", "p1", "x=1", True, "ok")
-    dao.record_attempt_and_status("sql", "s1", "SELECT 1", True, "ok")
-    dao.record_attempt_and_status("agent_dev", "a1", "step 1", True, "ok")
+    dao.record_attempt_and_status("python", "python/01_x/p1", "x=1", True, "ok")
+    dao.record_attempt_and_status("sql", "sql/01_x/p1", "SELECT 1", True, "ok")
+    dao.record_attempt_and_status("agent_dev", "agent_dev/01_x/p1", "step 1", True, "ok")
 
 
 def test_case_a_half_achievements_fire(stubbed_env):

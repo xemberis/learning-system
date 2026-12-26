@@ -2,6 +2,7 @@ title: "计算 a + b"
 topic: "01_hello_and_vars"
 difficulty: 1
 tags: ["arithmetic", "variables"]
+output_spacing: numeric
 statement: |
   变量 `a = 3`，`b = 5` 已经替你写好了。
   请用 `print` 输出 `a + b` 的值（也就是 `8`）。

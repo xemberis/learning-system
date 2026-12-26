@@ -150,7 +150,7 @@ class TestProgressSummary:
     def test_empty(self, dao):
         s = get_progress_summary(dao)
         assert s["earned"] == 0
-        assert s["total"] == 22
+        assert s["total"] == len(ACHIEVEMENTS) == 21
         assert s["pct"] == 0.0
 
     def test_after_earning(self, dao):

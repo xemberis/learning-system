@@ -2,6 +2,7 @@ title: "DataFrame 求列均值"
 topic: "09_pandas_basics"
 difficulty: 1
 tags: ["pandas", "mean"]
+output_spacing: numeric
 statement: |
   请用 pandas 建一个 DataFrame：
   - `name`: ["Alice","Bob","Cathy","David","Eve"]

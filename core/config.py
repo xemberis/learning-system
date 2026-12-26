@@ -18,6 +18,11 @@ def get_runner_security_mode() -> str:
     return os.environ.get("RUNNER_SECURITY_MODE", "local_only")
 
 
+def ai_disabled() -> bool:
+    """独立于代码运行沙箱。离线启动时从后端禁止启动 AI 子进程。"""
+    return os.environ.get("LS_AI_OFFLINE") == "1"
+
+
 def is_public_deploy() -> bool:
     """公开部署模式下返回 True，此时 runner 应拒绝执行学生代码。"""
     return get_runner_security_mode() == "public" or os.environ.get("PUBLIC_DEPLOY") == "1"

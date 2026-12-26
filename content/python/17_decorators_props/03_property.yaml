@@ -2,6 +2,7 @@ title: "@property 让方法变属性"
 topic: "17_decorators_props"
 difficulty: 2
 tags: ["property"]
+output_spacing: numeric
 statement: |
   Circle 类带 radius。请用 `@property` 把 `area` 方法做成只读属性。
   从输入读半径 r，输出 `c.area` 保留 2 位小数（用 π=3.14159）。

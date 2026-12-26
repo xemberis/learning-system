@@ -2,6 +2,7 @@ title: "两条线对比"
 topic: "11_matplotlib"
 difficulty: 2
 tags: ["plot", "compare"]
+output_spacing: numeric
 statement: |
   两个产品的月销量：A=[10,12,15,14,18], B=[8,11,15,17,21]。
   画两条折线（同一图）保存到 `compare.png`，并输出 **A 总销量 - B 总销量**（应为 -3）。

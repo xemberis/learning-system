@@ -2,6 +2,7 @@ title: "卡方独立性检验"
 topic: "13_scipy_stats"
 difficulty: 3
 tags: ["scipy", "chi2"]
+output_spacing: numeric
 statement: |
   列联表：性别 vs 是否离职。
   ```

@@ -1,0 +1,31 @@
+title: "B03 · 修复去重键"
+topic: "15_retry_review"
+difficulty: 3
+tags: ["本机试学","B03","代码实操"]
+judge_mode: "run"
+hints: ["想想同文新答和同一作答的网络重试，哪一列保持稳定？"]
+statement: |
+  输入一行 JSON 数组，每项依次是作答编号、请求编号和作答文本。相同作答编号在本题中保证内容一致。输出有效作答数。
+  
+  例如 `[["T1","R1","甲"],["T1","R2","甲"]]` 只有一次作答。修改代码使不同的主动重做也能保留。
+starter_code: |
+  import json
+  rows = json.loads(input())
+  seen = set()
+  for attempt, request, text in rows:
+      seen.add(text)
+  print(len(seen))
+expected_output: "1"
+tests:
+  - stdin: "[[\"T1\",\"R1\",\"甲\"],[\"T1\",\"R2\",\"甲\"]]\n"
+    expected_output: "1"
+  - stdin: "[[\"T1\",\"R1\",\"甲\"],[\"T2\",\"R2\",\"甲\"]]\n"
+    expected_output: "2"
+  - stdin: "[]\n"
+    expected_output: "0"
+  - stdin: "[[\"A\",\"1\",\"a\"],[\"B\",\"2\",\"b\"],[\"A\",\"3\",\"a\"],[\"C\",\"4\",\"a\"]]\n"
+    expected_output: "3"
+reference_answer: |
+  import json
+  rows = json.loads(input())
+  print(len({attempt for attempt, request, text in rows}))

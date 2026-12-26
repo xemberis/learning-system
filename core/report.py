@@ -2,9 +2,8 @@
 from datetime import date, timedelta
 from typing import Dict, List, Optional
 
-from core.loader import load_language
 from core.progress import ProgressDAO
-from core.recommend import all_problems, _topic_weakness
+from core.recommend import all_problems, _current_status, _topic_weakness
 from ui.components import ALL_LANGS, LANG_META
 
 # l922-106：口径注记的单一事实源。
@@ -16,23 +15,33 @@ from ui.components import ALL_LANGS, LANG_META
 # 保留不删」「文案改动须与 a-47/c-04 的面板同步」两句已过期）。
 # tests/test_report_markdown_contract.py 有同句用例兜底。
 CALIBER_NOTE = "口径提示：任务条数口径随阅读合并规则变更，不同期的周报/月报条数不可直接纵向比较。"
+ACTIVITY_NOTE = "同一道题重复提交按多次计；题数按课程和题目去重，首次通过指本机记录中的第一次通过。"
 
 
 def generate_report(dao: Optional[ProgressDAO] = None, days: int = 7) -> Dict:
     """生成最近 N 天的学习报告。"""
+    if not isinstance(days, int) or isinstance(days, bool) or days < 1:
+        raise ValueError("报告天数必须是正整数")
+    end_day = date.today()
+    start_day = end_day - timedelta(days=days - 1)
     own = dao is None
     d = dao or ProgressDAO()
     try:
         summary = d.summary_by_lang()
         streak = d.daily_streak()
         total_attempts = d.total_attempts()
-        daily = d.attempts_by_day(days=days)
-        recent = d.recent_attempts(limit=50)
-        mistakes = d.list_mistakes()
-        status = d.all_problems_status()
+        activity = d.report_activity(start_day.isoformat(), end_day.isoformat())
         items = all_problems()
+        status = _current_status(d, items)
         weakness = _topic_weakness(items, status)
-        due_reviews = len(d.get_due_reviews(limit=100))
+        due_reviews = d.get_due_reviews_total(exclude_wrong=True)
+        available = {(p["lang"], p["problem_id"]) for p in items}
+        redo = {key for key, state in status.items() if state == "wrong"}
+        course_due = d.current_due_dates(available - redo)
+        from core.research_export import build_validity_summary
+        validity = build_validity_summary(d, days=days)
+        validity_summary = validity if validity.get("has_observations") else None
+        ready_transfers = validity["transfers"]["ready_count"]
     finally:
         if own:
             d.close()
@@ -40,18 +49,17 @@ def generate_report(dao: Optional[ProgressDAO] = None, days: int = 7) -> Dict:
     grand_solved = sum(s.get("solved", 0) for s in summary.values())
     grand_wrong = sum(s.get("wrong", 0) for s in summary.values())
 
-    # 最近 N 天统计
-    period_attempts = sum(r["attempts"] for r in daily)
-    period_passed = sum(r["passed"] for r in daily)
-
-    # 薄弱知识点 top 5
-    weak_topics = sorted(weakness.items(), key=lambda x: -x[1])[:5]
+    # 未尝试的专题也有探索分值，只有存在待改错题才把它列为报告里的薄弱项。
+    evidence = {f"{p['lang']}/{p['topic_slug']}" for p in items if (p["lang"], p["problem_id"]) in redo}
+    weak_topics = sorted(((key, score) for key, score in weakness.items() if key in evidence),
+                         key=lambda x: -x[1])[:5]
 
     # 各语言进度
     lang_progress = {}
     for lang in ALL_LANGS:
-        total = sum(len(t.problems) for t in load_language(lang))
-        solved = summary.get(lang, {}).get("solved", 0)
+        keys = [key for key in available if key[0] == lang]
+        total = len(keys)
+        solved = sum(status.get(key) == "solved" for key in keys)
         lang_progress[lang] = {
             "name": LANG_META[lang]["name"],
             "icon": LANG_META[lang]["icon"],
@@ -62,25 +70,62 @@ def generate_report(dao: Optional[ProgressDAO] = None, days: int = 7) -> Dict:
 
     return {
         "period_days": days,
-        "generated_date": date.today().isoformat(),
+        "generated_date": end_day.isoformat(),
+        "period_start": start_day.isoformat(),
+        "period_end": end_day.isoformat(),
         "streak": streak,
         "total_attempts": total_attempts,
-        "period_attempts": period_attempts,
-        "period_passed": period_passed,
+        "period_attempts": activity["submissions"],
+        "period_passed": activity["pass_events"],
+        "period_exercises": activity["exercises"],
+        "period_first_passes": activity["first_passes"],
         "grand_solved": grand_solved,
         "grand_wrong": grand_wrong,
         "weak_topics": weak_topics,
         "lang_progress": lang_progress,
-        "mistakes_count": len(mistakes),
+        "mistakes_count": grand_wrong,
         "due_reviews": due_reviews,
+        "course_solved": sum(row["solved"] for row in lang_progress.values()),
+        "course_wrong": len(redo),
+        "course_due_reviews": len(course_due),
+        "ready_transfers": ready_transfers,
+        "validity_summary": validity_summary,
     }
+
+
+def _period_range(report: Dict) -> str:
+    if "period_start" in report and "period_end" in report:
+        return f"{report['period_start']} 至 {report['period_end']}（本地日期，含首尾）"
+    return f"最近 {report['period_days']} 天"
+
+
+def _period_evidence(report: Dict) -> List:
+    return [(label, report[key]) for label, key in (
+        ("本期练过的题目", "period_exercises"),
+        ("本期首次通过的题目", "period_first_passes"),
+    ) if key in report]
+
+
+def _course_note(report: Dict) -> str:
+    if not {"course_solved", "course_wrong", "course_due_reviews"}.issubset(report):
+        return ""
+    return (
+        "累计数据包含旧题。各语言进度、薄弱项和建议按当前题库计算。"
+        f"当前已通过 {report['course_solved']} 题，待改 {report['course_wrong']} 题，"
+        f"另有 {report['course_due_reviews']} 道到期复习题。"
+    )
 
 
 def _build_goals(report: Dict) -> List[str]:
     """下一步建议（3 个可执行目标）——markdown 与 HTML 共用同一份逻辑。"""
     goals = []
-    if report["grand_wrong"] > 0:
-        goals.append(f"清理 {report['grand_wrong']} 道错题——错题是最高效的学习材料")
+    ready_transfers = report.get("ready_transfers", 0)
+    if ready_transfers > 0:
+        goals.append(f"完成 {ready_transfers} 道已开放的 48 小时异日复测（检验独立迁移）")
+    wrong = report.get("course_wrong", report["grand_wrong"])
+    due = report.get("course_due_reviews", report.get("due_reviews", 0))
+    if wrong > 0:
+        goals.append(f"清理 {wrong} 道错题——错题是最高效的学习材料")
     if report["weak_topics"]:
         top_weak = report["weak_topics"][0][0]
         goals.append(f"重点攻克 **{top_weak}** 知识点（做 3-5 道相关题）")
@@ -90,8 +135,8 @@ def _build_goals(report: Dict) -> List[str]:
         goals.append(f"保持打卡到 7 天连续（当前 {report['streak']} 天）")
     else:
         goals.append(f"保持优秀节奏，当前连续 {report['streak']} 天")
-    if report.get("due_reviews", 0) > 0:
-        goals.append(f"完成 {report['due_reviews']} 道到期复习题")
+    if due > 0:
+        goals.append(f"完成 {due} 道到期复习题")
     return goals[:3]
 
 
@@ -101,27 +146,27 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
 <meta charset="utf-8">
 <title>编程学习报告</title>
 <style>
-  :root { --primary: #6366F1; --accent: #10B981; --warning: #F59E0B; --muted: #64748B; }
+  :root { --primary: #216651; --accent: #168B70; --warning: #B76E00; --muted: #526664; }
   * { box-sizing: border-box; }
   body {
     font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    color: #0F172A; margin: 0; padding: 24px; background: #F8FAFC;
+    color: #192C2A; margin: 0; padding: 24px; background: #F2F5F2;
   }
   .page { max-width: 800px; margin: 0 auto; background: #fff;
            border-radius: 12px; padding: 36px 40px;
-           box-shadow: 0 4px 16px rgba(15,23,42,.06); }
+           box-shadow: 0 4px 16px rgba(23,32,51,.06); }
   h1 { font-size: 24px; margin: 0 0 4px; }
   .meta { color: var(--muted); font-size: 13px; margin-bottom: 24px; }
   h2 { font-size: 16px; margin: 28px 0 10px; padding-bottom: 6px;
-       border-bottom: 2px solid #EEF2FF; }
+       border-bottom: 2px solid #E7F2EC; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
           gap: 10px; }
-  .card { background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px;
+  .card { background: #F7F9F7; border: 1px solid #D8E2DC; border-radius: 10px;
           padding: 12px 14px; }
   .card .num { font-size: 22px; font-weight: 700; color: var(--primary); }
   .card .lbl { font-size: 12px; color: var(--muted); margin-top: 2px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #EEF2FF; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #E7F2EC; }
   th { color: var(--muted); font-weight: 700; font-size: 11px;
       text-transform: uppercase; letter-spacing: .05em; }
   .num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -167,9 +212,10 @@ def report_to_html(report: Dict) -> str:
             ("连续打卡（天）", report["streak"]),
             (f"本周期提交（{period} 天）", report["period_attempts"]),
             (f"本周期通过（{period} 天）", report["period_passed"]),
+            *_period_evidence(report),
             ("累计通过题数", report["grand_solved"]),
             ("待改错题", report["grand_wrong"]),
-            ("到期复习", report.get("due_reviews", 0)),
+            ("到期复习（不含待改错题）", report.get("due_reviews", 0)),
         ))
 
     lang_rows = []
@@ -193,13 +239,19 @@ def report_to_html(report: Dict) -> str:
     if not goals:
         goals_html = "<p>全部完成，保持节奏！</p>"
 
+    activity_note = f'<p class="meta">{e(ACTIVITY_NOTE)}</p>' if _period_evidence(report) else ""
+    course_note = f'<p class="meta">{e(_course_note(report))}</p>' if _course_note(report) else ""
+    validity_html = _validity_html(report.get("validity_summary"), e)
     content = f"""
 <h1>📚 编程学习报告</h1>
-<div class="meta">生成日期：{e(report["generated_date"])} ｜ 统计周期：最近 {e(str(period))} 天</div>
+<div class="meta">生成日期：{e(report["generated_date"])} ｜ 统计周期：{e(_period_range(report))}</div>
 <div class="caliber">⚠️ {e(CALIBER_NOTE)}</div>
 
 <h2>总览</h2>
 <div class="grid">{cards}</div>
+{activity_note}
+{course_note}
+{validity_html}
 
 <h2>各语言进度</h2>
 <table><thead><tr><th>语言</th><th class="num">已通过</th><th class="num">完成率</th><th style="width:30%">进度</th></tr></thead>
@@ -216,12 +268,49 @@ def report_to_html(report: Dict) -> str:
     return _HTML_TEMPLATE.replace("{content}", content)
 
 
+def _validity_bullets(validity: Optional[Dict]) -> List[str]:
+    if not isinstance(validity, dict) or not validity.get("has_observations"):
+        return []
+    bullets = []
+    cal = validity.get("calibration") or {}
+    if cal.get("rated_count"):
+        brier = f" · Brier {cal['brier_score']:.3f}" if cal.get("brier_score") is not None else ""
+        note = "" if cal.get("sufficient") else "（样本尚少，暂不下趋势结论）"
+        bullets.append(
+            f"把握度校准：已记录 {cal['rated_count']} 次 · 过度自信 {cal['overconfident_count']} 次"
+            f" · 低估 {cal['underconfident_count']} 次{brier}{note}"
+        )
+    tr = validity.get("transfers") or {}
+    if tr.get("unlocked_total") or tr.get("waiting_count"):
+        ret = f"{tr['return_rate']*100:.0f}%" if tr.get("return_rate") is not None else "—"
+        bullets.append(
+            f"48 小时异日复测：已开放/完成 {tr.get('unlocked_total', 0)} 题 · 返场 {tr.get('returned_count', 0)} 题（返场率 {ret}）"
+            f" · 等待中 {tr.get('waiting_count', 0)} 题"
+        )
+    unc = validity.get("uncertainty") or {}
+    if unc.get("self_check_uncertain") or unc.get("open_needs_review"):
+        bullets.append(
+            f"不确定与边界留存：自评不确定项 {unc.get('self_check_uncertain', 0)} 处"
+            f" · 开放题待复核 {unc.get('open_needs_review', 0)} 次"
+        )
+    return bullets
+
+
+def _validity_html(validity: Optional[Dict], escape_fn) -> str:
+    bullets = _validity_bullets(validity)
+    if not bullets:
+        return ""
+    items_html = "".join(f"<li>{escape_fn(b)}</li>" for b in bullets)
+    return f"<h3>学习效度与校准摘要</h3><ul>{items_html}</ul>"
+
+
 def report_to_markdown(report: Dict) -> str:
     """将报告转为 Markdown 文本（可复制/导出）。"""
+    validity_bullets = _validity_bullets(report.get("validity_summary"))
     lines = [
         f"# 📚 编程学习报告",
         f"",
-        f"> 生成日期：{report['generated_date']} | 统计周期：最近 {report['period_days']} 天",
+        f"> 生成日期：{report['generated_date']} | 统计周期：{_period_range(report)}",
         f"",
         f"> {CALIBER_NOTE}",
         f"",
@@ -232,8 +321,13 @@ def report_to_markdown(report: Dict) -> str:
         f"| 🔥 连续打卡 | {report['streak']} 天 |",
         f"| 📝 本周期提交 | {report['period_attempts']} 次 |",
         f"| ✅ 本周期通过 | {report['period_passed']} 次 |",
+        *(f"| {label} | {value} 道 |" for label, value in _period_evidence(report)),
         f"| 📊 累计通过题数 | {report['grand_solved']} |",
         f"| ❌ 待改错题 | {report['grand_wrong']} |",
+        f"| 到期复习（不含待改错题） | {report.get('due_reviews', 0)} |",
+        *(["", ACTIVITY_NOTE] if _period_evidence(report) else []),
+        *(["", _course_note(report)] if _course_note(report) else []),
+        *(["", "### 学习效度与校准摘要", ""] + [f"- {b}" for b in validity_bullets] if validity_bullets else []),
         f"",
         f"## 各语言进度",
         f"",

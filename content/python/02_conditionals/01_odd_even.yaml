@@ -2,6 +2,7 @@ title: "判断奇偶"
 topic: "02_conditionals"
 difficulty: 1
 tags: ["if", "modulo"]
+output_spacing: category
 statement: |
   从标准输入读一个整数 `n`，判断它的奇偶：
   - 偶数输出 `even`

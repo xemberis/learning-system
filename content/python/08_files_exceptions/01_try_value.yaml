@@ -2,6 +2,7 @@ title: "捕获 ValueError"
 topic: "08_files_exceptions"
 difficulty: 1
 tags: ["try-except", "ValueError"]
+output_spacing: numeric
 statement: |
   从标准输入读一行字符串：
   - 如果能转成整数，输出它的 **2 倍**

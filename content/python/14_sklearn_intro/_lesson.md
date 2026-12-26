@@ -20,8 +20,8 @@ y = np.array([70, 88, 75, 95, 82])                        # 因变量
 model = LinearRegression()
 model.fit(X, y)
 
-print(f"系数: {model.coef_[0]:.4f}")    # 0.0036（每多 1 元工资，绩效涨 0.0036）
-print(f"截距: {model.intercept_:.2f}")  # 大约 49
+print(f"系数: {model.coef_[0]:.4f}")    # 0.0035（工资每增加 1 元，预测绩效约增加 0.0035）
+print(f"截距: {model.intercept_:.2f}")  # 53.71
 print(f"R²: {model.score(X, y):.4f}")    # 拟合优度
 print(f"预测 7000 元工资: {model.predict([[7000]])[0]:.1f}")
 ```

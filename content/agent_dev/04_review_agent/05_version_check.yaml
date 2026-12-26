@@ -11,7 +11,7 @@ statement: |
   ```
   这是哪个语法特性的名字？
 
-  期望输出：`match-case`（小写 + 中划线）。
+  输出语法名，例如 `match-case` 或 `structural pattern matching`。
 starter_code: |
   feature = "..."
   print(feature)

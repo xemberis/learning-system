@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """内容等值点哨兵（l1114 任务4）——README 对外口径与磁盘实况的对账桩。
 
-README.md「437 题、85 知识点」与三处版本串副本（:1 标题 / :3 正文 / :72 亮点标题）
+README.md「388 题、75 知识点」与三处版本串副本（:1 标题 / :3 正文 / :72 亮点标题）
 是 plan.md「版本等值点登记」的对外承诺面。此前靠人肉自觉（plan.md 登记表原话
 「无哨兵（人肉自觉）」），本档把全部等值点钉成断言：
 
-  ① 题数：content/**/{*.yaml} 题目文件（剔除 content/paths/ 路径定义）== 437；
-  ② 知识点数：content/{python,sql,cpp,r,agent_dev}/ 的 topic 目录数 == 85；
+  ① 题数：content/**/{*.yaml} 题目文件（剔除 content/paths/ 路径定义）== 388；
+  ② 知识点数：content/{python,sql,r,agent_dev}/ 的 topic 目录数 == 75；
   ③ 版本串：core/version.py VERSION 出现在 README 三处副本；
-  ④ README 文本里的「437 题、85 知识点」数字与 ①② 实测一致。
+  ④ README 文本里的「388 题、75 知识点」数字与 ①② 实测一致。
 
 任何一侧漂移（补题/删题/改版本号漏改 README，或 README 抢跑）都会红。
 补题翻代时：改 content/ 的同批必须同步本桩钉值与 README:54 —— 三点一批改。
@@ -23,8 +23,8 @@ CONTENT_DIR = REPO_ROOT / "content"
 # 与 ui.components.ALL_LANGS 同轴（R-04：语言轴单一来源）；此处直接引以防两处漂移
 from ui.components import ALL_LANGS  # noqa: E402
 
-EXPECTED_PROBLEMS = 437   # l1028-05 世代（408→437）
-EXPECTED_TOPICS = 85
+EXPECTED_PROBLEMS = 403
+EXPECTED_TOPICS = 78
 README_COPIES = {  # plan.md「版本等值点登记」#2/#3/#4 三处副本
     "title": f"（{VERSION}）",       # README:1 标题尾
     "body": f"v{VERSION}",           # README:3 正文「当前版本 vX.Y.Z」
@@ -41,7 +41,7 @@ def _problem_yaml_files():
 
 
 def _topic_dirs():
-    """知识点口径：五语言下的直接子目录（每目录一 topic）。"""
+    """知识点口径：四课程下的直接子目录（每目录一 topic）。"""
     out = []
     for lang in ALL_LANGS:
         lang_dir = CONTENT_DIR / lang
@@ -50,7 +50,7 @@ def _topic_dirs():
     return sorted(out)
 
 
-def test_题数_437_yaml文件口径():
+def test_题数_388_yaml文件口径():
     files = _problem_yaml_files()
     assert len(files) == EXPECTED_PROBLEMS, (
         f"题目 yaml 实测 {len(files)} != {EXPECTED_PROBLEMS}——题库总量漂移。"
@@ -66,7 +66,7 @@ def test_题数_与loader实载对账():
     assert loader_total == len(_problem_yaml_files()) == EXPECTED_PROBLEMS
 
 
-def test_知识点数_85_topic目录口径():
+def test_知识点数_75_topic目录口径():
     topics = _topic_dirs()
     assert len(topics) == EXPECTED_TOPICS, (
         f"知识点（topic 目录）实测 {len(topics)} != {EXPECTED_TOPICS}——"
@@ -74,7 +74,7 @@ def test_知识点数_85_topic目录口径():
 
 
 def test_README计数串与实测一致():
-    """README「437 题、85 知识点、6 条学习路径」逐数字与磁盘实取对账（含 6 条路径）。"""
+    """README「388 题、75 知识点、6 条学习路径」逐数字与磁盘实取对账（含 6 条路径）。"""
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     n_paths = len(list((CONTENT_DIR / "paths").glob("*.yaml")))
     expected = f"{EXPECTED_PROBLEMS} 题、{EXPECTED_TOPICS} 知识点、{n_paths} 条学习路径"

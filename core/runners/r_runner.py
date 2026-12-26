@@ -3,6 +3,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 from typing import Optional
 
 from core.runners.base import BaseRunner, RunResult
@@ -35,9 +36,23 @@ class RRunner(BaseRunner):
         if which:
             return which
         import glob
+        configured_home = os.environ.get("R_HOME")
+        if configured_home:
+            root = Path(configured_home)
+            for relative in ("bin/Rscript.exe", "bin/x64/Rscript.exe", "bin/Rscript"):
+                executable = root / relative
+                if executable.is_file():
+                    return str(executable.resolve())
         best = None
         best_key = None
-        for pat in self.fallback_glob:
+        install_patterns = list(self.fallback_glob)
+        if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
+            local = Path(os.environ["LOCALAPPDATA"])
+            install_patterns.extend([
+                str(local / "Programs/R/R-*/bin/Rscript.exe"),
+                str(local / "Programs/R/R-*/bin/x64/Rscript.exe"),
+            ])
+        for pat in install_patterns:
             for p in glob.glob(pat):
                 key = self._version_key(p)
                 if best_key is None or key > best_key:
