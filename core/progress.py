@@ -422,7 +422,9 @@ class ProgressDAO:
         return recent[:2] if recent is not None else None
 
     def _recent_submission(self, lang: str, pid: str, code: str, minutes: int, *, submitted_at=None):
-        now = local_stamp()
+        # 相同墙钟刻度的本次顺序时间可前推不足 1ms；沿用写入时的有界规则，
+        # 不能把它误当未来作答。真实超前的导入时间不会推动当前时间。
+        now = local_stamp(submitted_at)
         anchor = submitted_at if submitted_at is not None else now
         low = utc_sort_key(anchor, -minutes)
         high = utc_sort_key(anchor, minutes)

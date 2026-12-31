@@ -17,7 +17,11 @@ def _problems(lang):
 
 
 def _check(lang, p, output):
-    fake = SimpleNamespace(run=lambda *a, **kw: RunResult(True, output))
+    if isinstance(output, tuple):
+        outputs = iter(output)
+        fake = SimpleNamespace(run=lambda *a, **kw: RunResult(True, next(outputs)))
+    else:
+        fake = SimpleNamespace(run=lambda *a, **kw: RunResult(True, output))
     return judge._run_test_cases(fake, lang, "", p.to_dict())[0]
 
 
@@ -25,7 +29,8 @@ def _check(lang, p, output):
     ("01_hello_and_vars/04_math_var", "7.0\n12.00", "7 12"),
     ("01_hello_and_vars/05_swap_vars", "a = 2,b=1", "a=2 b=1"),
     ("02_conditionals/01_odd_even", "Odd", "even"),
-    ("04_functions/04_is_prime", " True ", "1"),
+    ("04_functions/04_is_prime", (" True ", " False ", "False", "True"),
+     ("1", "False", "False", "True")),
     ("06_strings/01_to_upper", "HELLO WORLD", "HELLO  WORLD"),
     ("13_scipy_stats/05_correlation", "9.3e-1", "0.9301"),
     ("13_scipy_stats/06_anova_one_way", "F = 39.5397  p=0.0000", "F=18.1373 p=0.0002"),
@@ -41,6 +46,13 @@ def test_python_contracts(name, valid, wrong):
     p = _problems("python")[name]
     assert _check("python", p, valid)
     assert not _check("python", p, wrong)
+
+
+def test_prime_keeps_composite_and_unit_cases():
+    p = _problems("python")["04_functions/04_is_prime"]
+    assert not _check("python", p, ("True", "True", "False", "True"))
+    assert not _check("python", p, ("True", "False", "True", "True"))
+    assert not _check("python", p, ("True", "False", "False", "False"))
 
 
 @pytest.mark.parametrize("output,passed,swapped", [

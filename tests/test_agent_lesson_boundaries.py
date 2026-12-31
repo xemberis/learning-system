@@ -21,8 +21,8 @@ def _lesson(slug):
         (
             "05_modular_config/07_coupling",
             "UI 调核心服务；核心服务取数，把行交给可单测的纯计算函数。",
-            ("UI 调 core，core 调 data",),
-            ("st.write(dept_average_scores())", "avg_by_dept(get_survey_rows())"),
+            ("UI 调 core，core 调 data", "接口注入数据源", "界面直接查库", "业务规则"),
+            ("st.write(dept_average_scores())", "avg_by_dept(get_survey_rows())", "假取数器"),
             "data = get_survey_rows(); st.write",
         ),
         (

@@ -597,7 +597,8 @@ def judge(lang: str, problem, code: str, dao: Optional[ProgressDAO] = None, *,
         # dao=None 的测试/脚本路径不自开库——A5①闸），
         try:
             submitted_at = dao.submission_time()
-            recent = dao.recent_submission(lang, pid, code, SUBMISSION_IDEMPOTENCY_WINDOW_MIN)
+            recent = dao.recent_submission(lang, pid, code, SUBMISSION_IDEMPOTENCY_WINDOW_MIN,
+                                           submitted_at=submitted_at)
         except sqlite3.Error:
             logger.warning("submission history unavailable before judging", exc_info=True)
             notice = "暂时无法核对最近提交。本次没有执行代码或请求 AI，原作答可稍后重试。"

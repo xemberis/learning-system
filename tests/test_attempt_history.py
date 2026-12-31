@@ -75,8 +75,11 @@ def test_history_indexes_apply_to_real_queries_and_keep_latest_failure(db):
         db.conn.set_trace_callback(None)
     plans = [" ".join(row[3] for row in db.conn.execute("EXPLAIN QUERY PLAN " + query))
              for query in queries if query.lstrip().startswith("SELECT")]
-    assert "idx_attempts_problem_clock" in plans[0]
-    assert "idx_attempts_problem_clock" in plans[1]
+    # 精确时间使用 record_utc；不同 SQLite 版本可选同题索引过滤后排序。
+    # 两种选择都限定当前题，不能退回扫描整个作答表。
+    for plan in plans[:2]:
+        assert any(index in plan for index in ("idx_attempts_problem_clock", "idx_attempts_lang_pid"))
+        assert "SCAN a " not in plan and "SCAN attempts" not in plan
     assert "idx_attempts_clock" in plans[2]
 
 

@@ -53,7 +53,8 @@ def test_fields_preserve_boundaries_and_lines(problems):
         assert not check(p, out)[0]
     p = problems["05_lists/02_reverse"]
     assert not check(p, "5 4 3 21")[0]
-    assert check(p, "5  4 3 2 1 ")[0]
+    assert check(p, "5  4 3 2 1 ", "1  2 1 3 ")[0]
+    assert not check(p, "5  4 3 2 1 ", "1 2 3 1")[0]
 
 
 def test_kmeans_accepts_label_swap_only(problems):

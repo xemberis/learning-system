@@ -69,9 +69,9 @@ def test_三态分得开_新增_更新_冲突(tmp_db):
                       # 与现库同业务键 → append 表判"冲突/会翻倍"
                       {"lang": "python", "problem_id": "python/01_x/01_a", "code": "x",
                        "passed": 1, "ts": "2026-01-01 00:00:00"},
-                      # passed 不是 0/1 → 非法答案面
+                      # 第三份合法作答 → 新增；非法判定另测整份拒绝
                       {"lang": "python", "problem_id": "python/01_x/01_c", "code": "x",
-                       "passed": "maybe", "ts": "2026-03-03 00:00:00"}],
+                       "passed": 0, "ts": "2026-03-03 00:00:00"}],
             # 同键同值 → 更新（覆盖但内容一致，不算冲突）
             status=[{"lang": "python", "problem_id": "python/01_x/01_a", "status": "solved",
                      "last_attempt_ts": "2026-01-01 00:00:00"},
@@ -113,7 +113,7 @@ def test_六个面各自都有牙_坏样本必被点亮(tmp_db):
     try:
         rep = inspect_payload(_payload(
             attempts=[{"lang": "python", "problem_id": "python/zz/99", "code": "bad\x00code",
-                       "passed": "maybe", "ts": "t", "unexpected_col": 1}],
+                       "passed": 0, "ts": "t", "unexpected_col": 1}],
             status=[{"lang": "python", "problem_id": "python/01_x/01_a", "status": "banana"},
                     {"lang": "cobol", "problem_id": "python/01_x/01_a", "status": "solved"}],
             review=[{"lang": "python", "problem_id": "python/01_x/01_a", "interval_days": -5,
@@ -128,7 +128,6 @@ def test_六个面各自都有牙_坏样本必被点亮(tmp_db):
     assert rep["fields"], "未知列/缺键没被抓到"
     assert any("unexpected_col" in str(x) for x in rep["fields"]), rep["fields"]
     assert any("NUL" in str(x) for x in rep["encoding"]), rep["encoding"]
-    assert any("passed_not_boolean_like" in str(x) for x in rep["illegal"]), rep["illegal"]
     assert any("status_illegal_will_silently_vanish" in str(x) for x in rep["illegal"])
     assert any("banana" in str(x) for x in rep["illegal"]), "非法 status 的具体值要能列出来"
     assert any("negative_or_zero_bounds" in str(x) for x in rep["illegal"])
@@ -156,6 +155,23 @@ def test_正常NULL不得被报成缺陷_反假阳性(tmp_db):
         con.close()
     assert rep["fields"] == [], f"正常事件被误报为缺键：{rep['fields']}"
     assert rep["encoding"] == []
+
+
+@pytest.mark.parametrize("invalid", [None, "maybe"])
+def test_非法作答判定整份拒绝不提供可导入计数(tmp_db, invalid):
+    before = db_fingerprint(tmp_db)
+    con = open_ro(tmp_db)
+    try:
+        rep = inspect_payload(_payload(attempts=[{
+            "lang": "python", "problem_id": "python/01_x/01_a",
+            "passed": invalid, "code": "synthetic", "ts": "2026-01-01 00:00:00",
+        }]), con, {"python": {"python/01_x/01_a"}})
+        assert rep["errors"] and "判定结果" in rep["errors"][0]
+        assert not rep["merge"] and not rep["scanned"]
+        assert assert_write_refused(con).startswith("写句柄被拒")
+    finally:
+        con.close()
+    assert db_fingerprint(tmp_db) == before
 
 
 def test_结构不合法直接拒(tmp_db):

@@ -18,7 +18,8 @@ LANG = "sql"
 EXPECTED_TOPICS = 12
 EXPECTED_PROBLEMS = 60  # l1028-05 翻钉 54→60
 EXPECTED_DIFF = {1: 13, 2: 25, 3: 21, 4: 1}  # l1028-05 翻钉
-EXPECTED_ROWS_LEN = {1: 12, 2: 10, 3: 20, 4: 7, 5: 9, 6: 1, 7: 1}
+# 七题增加阈值、空值、前导零等边界数据后，以独立查询核对结果集。
+EXPECTED_ROWS_LEN = {1: 9, 2: 12, 3: 20, 4: 6, 5: 9, 6: 3, 7: 1}
 EXPECTED_SLUGS = (
     "01_select_where", "02_aggregate", "03_orderby_having", "04_joins",
     "05_subqueries_case", "06_window_functions", "07_cte", "08_exists",
@@ -80,7 +81,7 @@ def test_expected_rows形态与行数直方图精确():
            if not all(isinstance(row, list) and row for row in p.expected_rows)]
     assert bad == [], f"sql expected_rows 含非 list/空行：{bad}"
     total_rows = sum(len(p.expected_rows) for p in problems)
-    assert total_rows == 178, f"sql expected_rows 总行数漂移：{total_rows} != 178"
+    assert total_rows == 187, f"sql expected_rows 总行数漂移：{total_rows} != 187"
     # 值列表首行样例（01_select_all：id,name,score 三列）——防列数/口径静默变化
     first = next(p for p in problems if p.id == "sql/01_select_where/01_select_all")
     assert first.expected_rows[0] == [1, "Alice", 92], (

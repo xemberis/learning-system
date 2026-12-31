@@ -10,7 +10,8 @@ from core.progress import ProgressDAO
 @pytest.fixture
 def review_history(tmp_path, monkeypatch):
     def load_language(lang):
-        assert lang == "python"
+        if lang != "python":
+            return []
         problems = [
             SimpleNamespace(id=f"python/demo/{key}", title=title, judge_mode="exact")
             for key, title in [("one", "第一题"), ("two", "另一道测试题")]
