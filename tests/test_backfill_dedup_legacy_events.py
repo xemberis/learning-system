@@ -43,7 +43,7 @@ sys.path.insert(0, str(ROOT))
 from core.progress import ProgressDAO            # noqa: E402
 from scripts import backfill_events as B         # noqa: E402
 
-PROD_DB = str((ROOT / "data" / "progress.db").resolve())
+PROD_DB = str(ROOT / "data" / "progress.db")
 
 # 三条 attempt：id 1/2 同题同天（本地日相同）——这是"按日期去重会丢记录"的那位乘客
 ATTEMPTS = [
@@ -292,24 +292,23 @@ def test_非回填事件类型不参与去重(tmp_path):
 # ---------------------------------------------------------------------------
 # 隔离自证：本文件所有写都落在 tmp_path，pytest 态下默认库根本开不了
 # ---------------------------------------------------------------------------
-def test_回填必须显式指库且pytest态拒开默认库(tmp_path):
+@pytest.mark.usefixtures("unchanged_default_progress_db")
+def test_回填必须显式指库且pytest态拒开默认库(tmp_path, monkeypatch):
     """① `backfill(db_path=...)` 确实按传入路径建库（新参数生效）；
     ② 不传库、又想用无参构造时，A5① 闸必须当场抛错——这是"判据③只能在临时库上跑"
        这条硬约束的机制保障，不是口头约定；
     ③ 生产库路径只**读模块常量**核对，绝不构造无参 ProgressDAO 去探它
        （20260925-154239 就为了读一个 `.db_path` 而读写打开了生产库、长出侧车）。"""
-    # ② 无参构造在 pytest 态被拒（先把 env 覆盖摘干净，确认拒的是"默认库"而不是别的）
-    saved = os.environ.pop("LS_PROGRESS_DB", None)
-    try:
+    # 在临时哨兵上验证无参拦截和显式放行。
+    with monkeypatch.context() as env:
+        env.delenv("LS_PROGRESS_DB", raising=False)
         with pytest.raises(RuntimeError, match="测试态禁开个人进度库"):
             ProgressDAO()
-        # 显式指向 tmp 则放行——证明本文件的每一处 apply 都走的是这条路
-        assert os.path.abspath(
-            ProgressDAO(str(tmp_path / "guard_probe.db")).db_path) == \
-            os.path.abspath(str(tmp_path / "guard_probe.db"))
-    finally:
-        if saved is not None:
-            os.environ["LS_PROGRESS_DB"] = saved
+        probe = ProgressDAO(str(tmp_path / "guard_probe.db"))
+        try:
+            assert probe.db_path == str(tmp_path / "guard_probe.db")
+        finally:
+            probe.close()
 
     # ①③ 显式 db_path 生效，且落库确实只在这一份文件里
     path = str(tmp_path / "explicit_only.db")

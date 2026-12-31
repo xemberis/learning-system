@@ -20,11 +20,17 @@ DIMENSION_CANON = [
     ("format", "格式规范", ["格式", "排版", "规范"]),
 ]
 
+_LABELS = {code: label for code, label, _ in DIMENSION_CANON}
+_CODES = {label: code for code, label in _LABELS.items()}
+
+
 def canonical_dimension(name: str) -> Tuple[str, str]:
     """返回 (dimension_id, 规范名)。未命中返回 ("other", 原名)。"""
     name = (name or "").strip()
     if not name:
         return "other", name
+    if name in _CODES:
+        return _CODES[name], name
     for dim_id, canon, keywords in DIMENSION_CANON:
         for kw in keywords:
             if kw in name:
@@ -34,7 +40,17 @@ def canonical_dimension(name: str) -> Tuple[str, str]:
 
 def canonical_label(key: str) -> str:
     """维度 key（dimension_id 或遗留的自由文本 name）→ 展示名。"""
-    for dim_id, canon, _ in DIMENSION_CANON:
-        if key == dim_id:
-            return canon
-    return key  # 遗留自由文本 / other 时原样展示
+    return _LABELS.get(key, key)
+
+
+def score_label(code: str | None, name: str) -> str:
+    """新旧评分共用展示名。未归类的维度保留原名，不合成一个 other。"""
+    name = (name or "").strip()
+    # 早期分类器会先命中“规范”，把标准标签“格式规范”记到代码风格。
+    if code == "style" and name == _LABELS["format"]:
+        return name
+    if code and code != "other":
+        return canonical_label(code)
+    if name in _LABELS:
+        return canonical_label(name)
+    return canonical_dimension(name)[1]

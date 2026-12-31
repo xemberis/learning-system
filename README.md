@@ -2,11 +2,13 @@
 
 面向中文零基础用户的 **Python · SQL · R · Agent 开发** 交互式学习系统，当前版本 v0.6.5。提供桌面 app 与网页双模式，覆盖讲解、练习、AI 点评、错题本、成就、热力图和学习报告。
 
+查看四门课的判题边界和核验范围。[Python](docs/judge-audit-python.md) · [SQL](docs/judge-audit-sql.md) · [R](docs/judge-audit-r.md) · [Agent 开发](docs/judge-audit-agent.md) · [文档索引](docs/INDEX.md)
+
 ## 第一批试学
 
-首页点「进入试学」，选择「AI 产品开发与质量验收」的任一单元。18 道新题包含 8 道 API 与 JSON、5 道重复提交验收和 5 道心理学评分量规。18 道原题仅供补基础。新题在本机判定，主观解释需要自行核对（支持看答案前把握度校准、原句证据摘录与三态量规核对）。A08、B05 和 E09 当日可预演，本单元前置题各首次通过满 48 小时后开放不同材料的正式复测。
+在「学习路径」打开「AI 产品开发与质量验收」，再选单元。Streamlit 版也可从首页点「进入试学」。18 道新题包含 8 道 API 与 JSON、5 道重复提交验收和 5 道心理学评分量规。18 道原题仅供补基础。新题在本机核对。系统检查选择题，主观解释需学员按量规自行核对自己的证据与理由。A08、B05 和 E09 当日可预演，本单元前置题各首次通过满 48 小时后开放不同材料的正式复测。
 
-C++ 课件与运行器已从本机移除，[GitHub 历史归档](https://github.com/xemberis/learning-system/tree/archive-cpp-20261221/content/cpp)保留在原提交。旧成绩不删除。测试请使用独立临时进度库，设置 `LS_TEST_MODE=1`、`LS_PROGRESS_DB` 和 `LS_AI_OFFLINE=1`。
+C++ 课件与运行器已从本仓可运行版本移除，原课件保留在历史归档。旧成绩仍计入历史并随备份迁移。下架题缺少可用题面或运行条件，因此不会进入现行课程进度和复习队列。 [C++ 历史归档](https://github.com/xemberis/learning-system/tree/archive-cpp-20261221/content/cpp)
 
 ## 技术架构
 
@@ -14,7 +16,7 @@ C++ 课件与运行器已从本机移除，[GitHub 历史归档](https://github.
 - PyWebView 桌面套壳（`launcher.pyw`）
 - 本地文件存储学习进度、错题、事件与数据导出
 - 沙箱运行器执行 Python / SQL / R 练习
-- DeepSeek 兼容的 OpenAI API 用于 AI 讲解、点评与开放题评分
+- 通过仓外配置的 AI 脚本提供讲解、点评与开放题评分
 - `scripts/` 提供健康检查、备份、审计、性能基线与冒烟测试工具
 
 学习数据默认保存在本机数据目录；数据库、环境文件、日志（`data/launcher.log`、`data/api.log`、`data/streamlit.log`）和虚拟环境均被 Git 忽略，不会上传到 GitHub。`logs/` 空目录已清理并加入 `.gitignore`。
@@ -23,14 +25,17 @@ C++ 课件与运行器已从本机移除，[GitHub 历史归档](https://github.
 
 - Python 3.10+
 - pip
-- 可选：PyWebView 桌面运行所需的 WebView2（Windows 10/11 自带）
+- 桌面模式需要 PyWebView 和可用的 WebView2 运行时
 
 安装依赖：
 
 ```powershell
-pip install -r requirements.txt
-python scripts/health_check.py
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/health_check.py
 ```
+
+R 练习执行需要本机可用的 `Rscript`。健康检查会提示缺少的运行环境。
 
 ## 启动
 
@@ -39,48 +44,49 @@ python scripts/health_check.py
 ### 方式 A — 桌面 app（推荐日常使用）
 
 ```powershell
-python scripts/health_check.py                 # 首次检查环境
 powershell -ExecutionPolicy Bypass -File scripts/create_shortcut.ps1
 ```
 
-然后双击桌面「编程学习平台」快捷方式即可；独立窗口、自定义图标、紫色启动画面、关窗口干净退出。入口链（l923-22 按磁盘实况补登，与 `scripts/create_shortcut.ps1:5/:7`、`launcher.pyw:108-122`、`start.bat:19-27` 逐字相符）：`scripts/create_shortcut.ps1` → 生成的快捷方式指向仓库根 `launcher.pyw`（解释器优先 `.venv\Scripts\pythonw.exe`，图标 `assets\app.ico`）→ `launcher.pyw` 自己 spawn `streamlit run app.py` 并开 PyWebView 窗口。`start.bat` 是**另一条独立入口**（建 venv → `scripts/find_port.py` 探空闲端口 → 直接起 streamlit），不被 `launcher.pyw` 调用，只在缺 pywebview 的报错提示里被点名（`launcher.pyw:265`）。
+双击桌面「编程学习平台」快捷方式。它优先用 `.venv\Scripts\pythonw.exe` 运行 `launcher.pyw`，再打开 PyWebView 窗口。存在 `frontend/dist/index.html` 时，启动器默认用 uvicorn 启动 FastAPI 并提供 React 界面。缺少该产物或设置 `LS_UI_MODE=streamlit` 时改用 Streamlit。
 
-### 方式 B — 开发模式（改代码热重载）
+### 方式 B — 浏览器
 
 ```powershell
-streamlit run app.py --server.port 8511
+.\start.bat
 ```
 
-浏览器自动打开 http://localhost:8511（与心理系统 8501 错开）。
+`start.bat` 从 8511 起寻找空闲端口，调用 `scripts/run_local.py`，按同样条件选择工作台或 Streamlit，并打开本机浏览器。首次使用请先装好依赖。要直接开发旧版 Streamlit 界面，可用 `.\.venv\Scripts\python.exe -m streamlit run app.py --server.address 127.0.0.1 --server.port 8511`。
+
+直接用桌面启动器或 `start.bat` 时，工作台使用已有的 `frontend/dist/`，修改源码不会自动更新该目录。开发现代界面时，先在仓库根用 `.\.venv\Scripts\python.exe -m uvicorn api.app:app --host 127.0.0.1 --port 8511 --reload` 启动后端，再在 `frontend/` 安装 npm 依赖并执行 `npm run dev`。开发页面默认监听 `http://127.0.0.1:5173`。 [前端配置](frontend/vite.config.ts)
 
 ### 暂时不使用 AI
 
 侧栏的「学习诊断」提供 6 道离线题。提交后先看错题解析，点「去学」直接打开相关讲义和练习，再点「返回诊断解析」继续回顾。最近一次选择会随本机学习记录一起导出。公开部署时，诊断结果仅保存在当前会话。
 
-侧栏打开「暂停 AI 服务」后，本会话的代码题继续在本机运行并记录进度。提问、变式和开放题评分会关闭。当前题的草稿可在本机保存，刷新页面后可以手动恢复。
+打开「暂停 AI 服务」后，本会话的运行题仍按本机样例判定并记录进度。提问、变式和 AI 开放题评分会暂停。离线自评仍可做。当前题的草稿可在本机保存，刷新页面后可以手动恢复。
 
 从首页「找题与草稿」或侧栏「查找练习」按专题、题名、题号、标签和题面跨课程检索。用空格组合关键词，选择课程和学习状态，或打开「只看无需 AI 评分的题目」。筛选「本机草稿」可从保存时间最近的题开始，打开原题后预览、替换或撤销。已下架的题仍能查看保留的草稿。返回找题结果会保留搜索词和页码。
 
 判题完成但写入失败时，可在原题重试保存。若已切换到其他页面，展开顶部「待保存判定」，核对原提交后点「补存这次判定」。补存不会重新执行代码或请求 AI。待保存判定只在当前会话中保留，请在刷新或退出前补存。
 
-在练习页打开「本题提交历史」，按是否通过筛选，查看点评，或对比编辑区和之前的版本。替换后可在继续编辑前撤销一次。查看、替换和撤销都不会执行提交，也不会改动手动保存的草稿。错题本可以按课程筛选，用空格组合题名、专题和题号中的关键词。
+在练习页打开「提交历史」，可按是否通过筛选，查看原作答并对比编辑区和之前的版本。替换后可在继续编辑前撤销一次。查看、替换和撤销都不会执行提交，也不会改动手动保存的草稿。错题本可展开「上次作答」查看已保存的原点评，也可按课程筛选并用空格组合题名、专题和题号中的关键词。
 
-在错题本打开「仅显示当前可重做的题目」可隐藏已下架题目，关闭 AI 时还会隐藏需要模型评分的开放题。用「弱项专练」从这个专题最近做错的题开始，答对后只接着练同一专题。也可以从搜索结果重做，后续错题沿用课程与关键词，返回后保留筛选和页码。若旧记录占了多页，用「从最早到期的可练题开始」直接跳到可做的复习题。
+在错题本打开「仅看可重做」可隐藏已下架的错题。关闭 AI 时，也会隐藏需要模型评分的开放题。「弱项专练」和搜索结果中的重做会沿用专题或已有筛选。复习队列会跳过旧题，「从最早到期开始」直接找仍可复习的到期题。当前 React 源码会在所选范围没有可练题时禁用相应入口，附带的旧静态包可能仍显示可点的按钮。
 
 首页、学习面板和报告的课程进度只统计现有题目。历史记录仍可导出，累计提交包括旧题，原有徽章保留。
 
-想找某一天练过的题，可从首页「看面板」进入「学习热力图」，在「按日期回看提交」选择近 13 周有记录的日期，再按是否通过筛选。展开能看当时的代码和反馈，点击「回到这道题」可继续练习。即使课程已移除，也能在面板查看原提交。
+在学习面板的「13 周学习热力图」点有记录的日期，可查看当天的提交和结果，仍在题库的题目可打开继续练习。Streamlit 版的「按日期回看提交」还可筛选通过状态并展开原代码和反馈。
 
 若希望每次打开页面都不启用模型，在启动服务的 PowerShell 窗口设置 `$env:LS_AI_OFFLINE = '1'`。撤销时在新窗口正常启动即可。该开关只管理应用自身的 AI 请求，不改变代码运行器的网络权限。详见[练习、草稿和 SQL 判题说明](docs/optimization-20261212.md)。
 
-> **AI 判题链路前提（l1007-14；l1114 更新）**：AI 点评依赖 `openai` 包。`.venv` 已于 l1114 批补装 openai 2.44.0（与根解释器同版，已入 `requirements-lock.txt`），`.venv` 起服务即可用 AI 判题，无需再借根解释器。子进程脚本路径由环境变量 `LLM_SCRIPT` 控制（`start.bat` 已显式设置，默认 `D:/code/scripts/llm_call.py`，见 `core/config.py`）。自检：`.venv\Scripts\python.exe -c "import openai"`。
+AI 功能另需可用的仓外 `LLM_SCRIPT` 及其依赖和服务配置。默认脚本路径为 `D:/code/scripts/llm_call.py`，仓库不附带该脚本。`start.bat` 会设置这个默认值。如使用其他路径，可先设置 `LLM_SCRIPT`，再通过桌面启动器或 `scripts/run_local.py` 启动。锁定依赖清单包含 `openai`。 [配置入口](core/config.py)
 
 ## 学习闭环
 
 - 4 门课程分别记录进度，403 题、78 知识点、7 条学习路径（三项计数会随题库与 `content/paths/` 扩充变动，逐数字的复跑命令与对账见 `docs/insights/learn-readme-numbers-20260922.md`；补题需同批同步的等值点清单见 `plan.md`「题库内容规范」）。
-- 每题：讲解 + 编辑器 + 沙箱运行 + AI 老师点评（难度分层）+ 多轮追问 + 错题本。
+- 运行题按测试样例核对输出或结果。AI 开放题按量规评分。离线自评题由学员独立核对主观解释。程序结构、绘图产物或推理步骤是否参与自动验收，以各题的判法为准。
 - AI 出变式题、自适应间隔复习、学习面板、报告导出、AI 进展自查。
-- 开放题按 rubric 逐维度评分并追踪历史。
+- 开放题记录分维度评分。若系统按规则改变模型的评审建议，反馈会分别显示最终判定、原因和保留的原点评。历史反馈沿用当时记录。
 - 多路径交叉推荐：完成一条路径里程碑后，自动推荐其他路径的互补内容。
 - 学习数据可导出、可迁移、可备份；关键行为写入学习事件账本。
 
@@ -111,37 +117,39 @@ streamlit run app.py --server.port 8511
 
 - **成就系统**：21 枚徽章，涵盖打卡、语言、路径与特殊成就。
 - **学习热力图**：13 周（91 日格）活动日历可视化。
-- **双模式**：桌面 app 与 Streamlit 网页共用同一套核心与数据。
+- **双模式**：桌面 app 与浏览器共用同一套核心和本机学习数据，可切换到 Streamlit 界面。
 - **沙箱执行**：本地运行用户代码，支持多种语言并带安全与超时边界。
 - **诊断与报告**：生成系统报告、路径诊断与学习面板视图。
 
 ## 验证
 
+CI 使用 Python 3.12 和 `requirements-lock.txt`。本机可先安装同一依赖清单，再用独立临时库做定向验证。
+
 ```powershell
-# 属性标注（l927-32，2026-09-28 逐条实测副作用后追加；口径见 docs/insights/l927-32-note.md）：
-#   只读＝零写盘可夜跑 ／ 写盘＝会落盘 ／ 需日间＝连生产库或起进程，夜桥禁照块跑
-pytest                           # 单元与回归测试 —— 只读（实测仅写 .pytest_cache/ 与 __pycache__）｜全量约 147s（含 python 子集 152s 口径见 l-pytest-1025），可夜跑
-python scripts/health_check.py   # 环境健康检查 —— 只读（实测仓内零文件变化、生产库 sha 不变）｜可夜跑
-python scripts/smoke_boot.py     # 快速启动冒烟测试 —— 起进程（绑 127.0.0.1:8599，脚本自带 terminate）｜需日间，夜桥禁跑
-python scripts/perf_baseline.py  # 性能基线 —— 连生产库（无参 ProgressDAO()，默认库 data/progress.db；连接期生成临时 -wal/-shm 侧车）｜需日间
-python scripts/audit_content.py  # 题库内容审计 —— 只读（实测 rc=0 零写盘）｜可夜跑
-python scripts/backup_data.py    # 学习数据备份 —— 写盘＋删档（写新 zip、默认 --keep 5 轮换删最旧备份，并对生产库做 WAL checkpoint）｜需日间，夜桥禁跑
-python scripts/prune_old_data.py # 过期数据清理 —— 连生产库；默认干跑不删行，加 --apply 即 DELETE＋VACUUM 删数据行｜需日间，夜桥禁跑
-python scripts/generate_system_report.py # 系统报告 —— 只读（实测零写盘，只打印指标；--strict 会走 pytest 收集，慢）｜可夜跑
-python scripts/validate_content.py # 内容校验器 —— 只读（content/ 全量 yaml：解析＋练习 schema 必填字段＋basename 同名三面计数；--domain 过滤域）｜可夜跑
+.\.venv\Scripts\python.exe -m pip install -r requirements-lock.txt
+$scratch = Join-Path ([System.IO.Path]::GetTempPath()) ('learning-system-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $scratch | Out-Null
+$env:LS_TEST_MODE = '1'
+$env:LS_PROGRESS_DB = Join-Path $scratch 'progress.db'
+$env:LS_AI_OFFLINE = '1'
+.\.venv\Scripts\python.exe -X utf8 -B -m pytest -q -p no:cacheprovider tests/test_content_parity.py tests/test_readme_reconcile.py tests/test_open_grade_evidence.py
 ```
+
+默认 `pytest` 会收集 `tests/`。冷启动、判题重放、重复结算与连续打卡的隔离用例只对自建临时默认库及其侧车比较字节指纹。测试态仍拒绝连接真实默认库或它的文件别名，路径解析和身份判断可能核对文件元信息。若连元信息也必须避开，请在没有个人库的独立工作副本中运行测试。独立题库结构检查可用 `python scripts/validate_content.py`。 [测试配置](pytest.ini)
+
+`scripts/smoke_boot.py` 会用临时库启动 Streamlit 并探测回环端口 8599。`scripts/perf_baseline.py` 和 `scripts/prune_old_data.py` 未指定库时会打开默认库。清理脚本加 `--apply` 会删除旧数据。`scripts/backup_data.py` 固定操作 `data/progress.db`，创建备份时默认只保留最近 5 份。常规 pytest 中的备份、清理与性能用例使用临时库或替身，直接运行对应维护命令另有副作用。
 
 ## 目录
 
 ```text
 app.py                     Streamlit 入口
 launcher.pyw               桌面 app 启动器（PyWebView 套壳，被桌面快捷方式调用）
-start.bat                  浏览器模式启动脚本（建 venv → 探端口 → streamlit，独立于 launcher）
+start.bat                  浏览器启动脚本，经 scripts/run_local.py 选择 FastAPI 或 Streamlit
 requirements.txt           运行依赖清单
 requirements-freeze.txt    实测锁定版本快照
 pytest.ini                 pytest 配置（testpaths / python_files / -ra）
 .coveragerc                覆盖率统计口径（branch=True，omit .venv/tests/datasets）
-.gitignore                 忽略规则（进度库、*.log、.venv 等；**没有** logs/ 这条）
+.gitignore                 忽略规则（进度库、*.log、logs/、.venv 等）
 plan.md                    前端人体工学改造计划（固化目标与内容口径的在册依据）
 README.md                  本文件
 .streamlit/                Streamlit 运行时配置（config.toml：回环绑定、极简工具栏）
@@ -161,5 +169,4 @@ scripts/                   健康检查、备份、审计、性能与维护脚�
 tests/                     测试套件
 docs/                      系统报告与巡检留痕 insights/
 data/                      本地学习数据（不进入 Git，`.gitkeep` 占位除外；日志也落这里）
-logs/                      空目录，全仓零写方（来历未考；日志实际写在 data/*.log）
 ```

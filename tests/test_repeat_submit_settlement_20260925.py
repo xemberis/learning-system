@@ -20,33 +20,13 @@
 复跑：
     cd /d/code/learning-system && PYTHONIOENCODING=utf-8 python -m pytest tests/test_repeat_submit_settlement_20260925.py -q -rs
 """
-import hashlib
 import json
 import os
 import sqlite3
-from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parent.parent
-PROD_DB = REPO / "data" / "progress.db"
-
-
-def _db_fingerprint(path: Path):
-    """只读字节指纹：不建 sqlite 连接 ⇒ 不触发 WAL checkpoint（纪律档 §十四）。"""
-    if not path.exists():
-        return ("absent", 0, "0" * 8)
-    b = path.read_bytes()
-    wal = path.with_suffix(path.suffix + "-wal")
-    return (len(b), hashlib.sha256(b).hexdigest()[:8], wal.stat().st_size if wal.exists() else -1)
-
-
-@pytest.fixture(autouse=True)
-def prod_db_untouched():
-    before = _db_fingerprint(PROD_DB)
-    yield before
-    after = _db_fingerprint(PROD_DB)
-    assert after == before, f"生产库被本班用例写过！前={before} 后={after}"
+pytestmark = pytest.mark.usefixtures("unchanged_default_progress_db")
 
 
 @pytest.fixture(autouse=True)
@@ -163,7 +143,7 @@ def test_settlement_tables_have_no_idempotency_key_column(dao):
 
 
 # ------------------------------------------------ 断线恢复的两条口径
-def test_run_problem_still_settles_when_llm_is_down(dao, no_llm):
+def test_run_problem_still_settles_when_llm_is_down(dao, no_llm, mock_ai_transport):
     """口径 A：run 题在 LLM 断线时**照旧结算**，点评落到离线兜底文本。
 
     ⇒ 学生「断线时点了提交、恢复后再点一次」= 两次结算（缺陷 D1 的一条触发路径）。
@@ -196,7 +176,7 @@ def test_open_problem_does_not_settle_when_llm_is_down(dao, no_llm):
     assert _count(dao, "SELECT COUNT(*) FROM attempts WHERE problem_id=?", PROBLEM["id"]) == 1
 
 
-def test_open_problem_recovers_and_settles_exactly_once_after_retry(dao, monkeypatch):
+def test_open_problem_recovers_and_settles_exactly_once_after_retry(dao, monkeypatch, mock_ai_transport):
     """断线后重试：开放题恢复可用时结算一次；同题同答案再点一次仍是第二次结算（无幂等键）。
 
     这条同时给出「客户端能安全重试」的正半句（失败不落库）与缺半句（成功重试不去重）。

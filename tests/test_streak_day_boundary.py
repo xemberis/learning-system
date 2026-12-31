@@ -18,13 +18,12 @@
   4. 隔离：所有库显式 `:memory:` / `tmp_path`；跑 `backfill()` 用 `LS_PROGRESS_DB` 指开
      （它内部是 `ProgressDAO()` 无参构造，会退回默认生产库＝14 行幽灵数据那次的成因）。
 """
-import hashlib
 import os
 import re
 import sqlite3
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import datetime as _dtmod                      # 模块本体：monkeypatch 的目标
 from datetime import date as real_date
 from datetime import datetime, timedelta, timezone
@@ -537,50 +536,40 @@ def test_热力图边界表达式与两侧换算的实际读数(tmp_path, clock)
 # --------------------------------------------------------------------------
 # 6. 隔离自证：不触达真实用户连续记录
 # --------------------------------------------------------------------------
-def _fp(path):
-    if not os.path.exists(path):
-        return None
-    b = open(path, "rb").read()
-    return (len(b), hashlib.sha256(b).hexdigest()[:8])
-
-
-def test_本文件全部用例不触达默认生产库(tmp_path, clock):
-    prod = os.path.join(ROOT, "data", "progress.db")
-    before = _fp(prod)
-    assert os.environ.get("LS_PROGRESS_DB") in (None, "") or \
-        os.environ["LS_PROGRESS_DB"].startswith(str(tmp_path)), "环境里残留了指向别处的库变量"
+def test_本文件全部用例不触达默认生产库(
+    tmp_path, clock, monkeypatch, unchanged_default_progress_db, default_progress_snapshot,
+):
+    before = default_progress_snapshot()
+    # 用本用例独有的备用路径检验显式库优先级，保留外层套件的独立库配置。
+    fallback = tmp_path / "unexpected-fallback.db"
+    monkeypatch.setenv("LS_PROGRESS_DB", str(fallback))
     dao = _dao(tmp_path)
     sim = real_date(2026, 9, 1)
     _seed(dao, [sim, sim - timedelta(1)])
     assert clock.streak_at(dao, sim) == 2
     assert dao.db_path == str(tmp_path / "abdf_isolated_progress.db")
-    assert dao.db_path != prod
+    assert dao.db_path != str(unchanged_default_progress_db)
     dao.close()
-    assert _fp(prod) == before, f"生产库被改动！{before} -> {_fp(prod)}"
+    assert not fallback.exists(), "错误使用环境指定的备用库"
+    assert default_progress_snapshot() == before
 
 
-def test_生产写入器与移植路径都只认显式库(tmp_path, clock, monkeypatch):
-    """前置校验补强：
-    ① `_submit` 走 `judge._record_attempt` 时**显式传 dao** ⇒ 不触发
-       `judge.py:199 d = dao or ProgressDAO()` 的默认库回退（14 行幽灵数据的成因）；
-    ② 默认路径确实指向生产库 —— **只断言模块常量与解析式，绝不 `ProgressDAO()` 构造**：
-       无参构造会真的读写打开生产库（sqlite3.connect + `PRAGMA journal_mode=WAL`），
-       哪怕一行不写也会长出 `-wal`/`-shm` 侧车并在关闭时触发 checkpoint（§十四）。
-    ③ `ts` 改写只落在指定库。"""
+def test_生产写入器与移植路径都只认显式库(
+    tmp_path, clock, monkeypatch, unchanged_default_progress_db, default_progress_snapshot,
+):
+    """显式 DAO 的写入和导入只落在指定库，临时默认库与侧车均保持原样。"""
     from core.data_portability import export_all, import_all
     from core import progress as prog
-    prod = os.path.join(ROOT, "data", "progress.db")
-    before = _fp(prod)
+    before = default_progress_snapshot()
 
-    # ② 默认路径就是生产库（读常量，不开连接）
     monkeypatch.delenv("LS_PROGRESS_DB", raising=False)
-    assert os.path.abspath(prog._DEFAULT_DB) == os.path.abspath(prod), \
-        "默认库路径已不再指向生产库 ⇒ 本仓隔离前提变了，请复核全案"
+    assert prog._DEFAULT_DB == str(unchanged_default_progress_db)
     assert "os.environ.get(\"LS_PROGRESS_DB\")" in \
         open(os.path.join(ROOT, "core", "progress.py"), encoding="utf-8").read(), \
         "LS_PROGRESS_DB 隔离缝已消失 ⇒ 回填类脚本再无只读隔离手段"
     # 显式传参必须优先于默认（用 tmp 库验，不构造默认路径）
-    assert ProgressDAO(str(tmp_path / "explicit.db")).db_path == str(tmp_path / "explicit.db")
+    with closing(ProgressDAO(str(tmp_path / "explicit.db"))) as explicit:
+        assert explicit.db_path == str(tmp_path / "explicit.db")
 
     # ① 显式 dao 全程可见
     db = str(tmp_path / "abdf_writer.db")
@@ -600,7 +589,7 @@ def test_生产写入器与移植路径都只认显式库(tmp_path, clock, monke
         payload["data"]["attempts"][0]["ts"]
     dao.close()
     target.close()
-    assert _fp(prod) == before, f"生产库被改动！{before} -> {_fp(prod)}"
+    assert default_progress_snapshot() == before
 
 
 # l1114：本模块断言基于本机 Asia/Shanghai 时区的读数事实（UTC runner 上语义不同——

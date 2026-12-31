@@ -3,7 +3,8 @@ topic: "11_null_handling"
 difficulty: 2
 tags: ["nullif"]
 statement: |
-  对 stats 表算 `total / count`，但 count=0 时不能除——用 `NULLIF(count, 0)` 让结果变 NULL。
+  用 SQLite 计算 `stats` 表中的 `total / count`。如果 `count` 为 0，结果应为 NULL。
+  请用 `NULLIF(count, 0)` 显式把无效分母记为空。本题的非零分母都能整除分子。
   按 id 升序输出 name 和结果。
 
   期望：Alice 50，Bob NULL（count=0），Cathy 30。
@@ -19,5 +20,5 @@ expected_rows:
   - ["Cathy", 30]
 hints:
   - "NULLIF(x, y)：x==y 时返回 NULL，否则 x"
-  - "和 NULL 做除法 → 结果 NULL（而不是错误）"
-  - "经典防除零写法"
+  - "分母为 NULL 时，除法结果也是 NULL"
+  - "SQLite 直接除以 0 也返回 NULL，结果判题无法区分这两种写法。通过后请自查分母是否写了 NULLIF(count, 0)，用它明确指出为什么没有结果"

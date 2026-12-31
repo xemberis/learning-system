@@ -9,6 +9,7 @@ statement: |
   要求：
   - 读取 hr_employees.csv
   - X 轴 = age，Y 轴 = salary
+  - 用离职日期 `leave_date` 确定分组。缺失表示在职，有日期表示已离职
   - 在职员工用蓝色点，已离职用红色点
   - 加图例（"在职" / "离职"）
   - 加标题 "Age vs Salary"
@@ -21,10 +22,10 @@ starter_code: |
 
   # 画散点图（在职蓝/离职红）并保存
 rubric:
-  - "正确区分了在职和离职（按 leave_date 是否 NaN）"
-  - "使用了不同颜色"
-  - "加了图例"
-  - "保存为 png"
+  - "读取 hr_employees.csv，把 leave_date 缺失的员工分为在职，有日期的分为离职。接受得到相同分组的写法"
+  - "用 Matplotlib 绘制散点图，X 轴是 age，Y 轴是 salary"
+  - "在职用蓝色，离职用红色，图例标为「在职」和「离职」，颜色可使用等效色值"
+  - "标题为 Age vs Salary，保存为 output.png"
 reference_answer: |
   import pandas as pd
   import matplotlib.pyplot as plt

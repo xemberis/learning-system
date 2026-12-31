@@ -5,7 +5,7 @@ import sqlite3
 import streamlit as st
 
 from core.config import is_public_deploy
-from core.self_check import assess, exercise_page, freeze_answer, save_check, saved_check
+from core.self_check import FIRST_ANSWER_PREFIX, assess, exercise_page, freeze_answer, save_check, saved_check
 from ui.components import lesson_box, section_title, render_notice, render_info_notice
 
 
@@ -16,7 +16,12 @@ def render_check(dao, topic, problem, on_pass):
     is_preview = phase == "preview"
     is_exam = phase == "transfer"
     if is_preview:
-        when = due.astimezone().strftime("%m 月 %d 日 %H:%M") if due else "本节前四题全部通过 48 小时后"
+        when = "本节前置题全部通过满 48 小时后"
+        if due is not None:
+            try:
+                when = due.astimezone().isoformat(sep=" ", timespec="seconds")
+            except (OverflowError, OSError, ValueError):
+                when = due.isoformat(sep=" ", timespec="seconds")
         render_info_notice(f"现在可预演，不计入通过数。独立复测将于 {when} 开放，届时更换材料。")
     elif is_exam:
         st.caption("异日复测 · 请独立完成，首答保留在本机。复测后再查看讲义。")
@@ -45,10 +50,10 @@ def render_check(dao, topic, problem, on_pass):
 
 def _answer(dao, problem, page, phase, slot, on_pass):
     pid = problem.id
-    first_key = f"pilot:first:{phase}:{pid}"
+    first_key = f"{FIRST_ANSWER_PREFIX}{phase}:{pid}"
     first = json.loads(dao.get_meta(first_key, "null"))
     answer = st.session_state.get(slot)
-    first_result = saved_check(dao, pid, first) if first else None
+    first_result = saved_check(dao, pid, page, first) if first else None
     if first:
         with st.expander("查看本机首答"):
             st.write(page["options"][first["choice"]])
@@ -103,6 +108,9 @@ def _answer(dao, problem, page, phase, slot, on_pass):
             feedback = f"预演 {score}/10 · {comment}（不计进度）"
             if not preview:
                 result = save_check(dao, problem, page, phase, answer, marks)
+                if result.retryable:
+                    render_notice(result.ai_feedback)
+                    return
                 if result.pending_save is not None:
                     render_notice("结果未保存，请稍后重试。")
                     return

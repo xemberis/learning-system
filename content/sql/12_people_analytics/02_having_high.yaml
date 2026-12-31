@@ -5,6 +5,7 @@ tags: ["sql", "having", "groupby", "real-data"]
 statement: |
   公司想表扬**平均敬业度 ≥ 4** 的部门。
 
+  这里的敬业度是已经汇总的问卷分，范围为 1 到 5，可以有小数。
   用未取整的平均分判断是否达标。输出部门名和它的平均分（保留 2 位小数），按部门名升序。
 
   提示：对"分组后的平均值"做筛选，要用 `HAVING`，不是 `WHERE`。
@@ -18,7 +19,9 @@ setup_sql: |
   INSERT INTO employees VALUES (1006,'Frank','HR','2026-02-01');
   INSERT INTO employees VALUES (1007,'Grace','Sales','2025-11-05');
   INSERT INTO employees VALUES (1008,'Heidi','Engineering','2025-03-22');
-  CREATE TABLE surveys (emp_id INTEGER, engagement INTEGER, submit_date TEXT);
+  INSERT INTO employees VALUES (1009,'Ivan','Research','2025-09-01');
+  INSERT INTO employees VALUES (1010,'Jade','Support','2025-09-01');
+  CREATE TABLE surveys (emp_id INTEGER, engagement REAL, submit_date TEXT);
   INSERT INTO surveys VALUES (1001,4,'2026-05-01');
   INSERT INTO surveys VALUES (1002,5,'2026-05-01');
   INSERT INTO surveys VALUES (1003,3,'2026-05-02');
@@ -26,14 +29,17 @@ setup_sql: |
   INSERT INTO surveys VALUES (1005,5,'2026-05-03');
   INSERT INTO surveys VALUES (1006,2,'2026-05-03');
   INSERT INTO surveys VALUES (1008,1,'2026-05-05');
+  INSERT INTO surveys VALUES (1009,4,'2026-05-05');
+  INSERT INTO surveys VALUES (1010,3.996,'2026-05-05');
 starter_code: |
   -- 找出平均 engagement >= 4 的部门，输出 部门 + 平均分（2位小数），按部门名排序
   SELECT
   FROM employees e JOIN surveys s ON e.emp_id = s.emp_id
 expected_rows:
+  - ["Research", 4.0]
   - ["Sales", 4.5]
 sql_decimal_columns: [1]
 hints:
   - "先和上一题一样 JOIN + GROUP BY e.department"
   - "用 HAVING AVG(s.engagement) >= 4 对分组结果筛选"
-  - "ORDER BY e.department"
+  - "先筛组，再把输出的均值保留 2 位小数。显示为 4.00 不一定达标"

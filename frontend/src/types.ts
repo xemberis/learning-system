@@ -48,6 +48,7 @@ export interface PendingSavePayload {
   ai_feedback: string;
   grade?: Record<string, unknown> | null;
   submitted_at?: string | null;
+  recovery_id?: string | null;
 }
 
 export interface DiagnosticBadge {
@@ -74,6 +75,7 @@ export interface RunResponse {
   headers: string[] | null;
   rows: unknown[][] | null;
   row_count: number;
+  row_count_is_lower_bound?: boolean;
   truncated: boolean;
   error_line: number | null;
   error_kind: string;
@@ -105,6 +107,9 @@ export interface JudgeResponse {
   error_headline?: string;
   sql_headers?: string[] | null;
   actual_rows?: unknown[][] | null;
+  actual_row_count?: number;
+  row_count_is_lower_bound?: boolean;
+  expected_row_count?: number | null;
   expected_rows?: unknown[][] | null;
   pending_save: Omit<PendingSavePayload, 'title'> | null;
   calibration: string;

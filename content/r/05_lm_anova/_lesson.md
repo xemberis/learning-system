@@ -54,7 +54,7 @@ aov_res <- aov(score ~ class, data = df)
 summary(aov_res)
 ```
 
-输出会给你 **F 值** 和 **p 值**——p<0.05 表示**至少有两个班存在差异**（具体哪两个要再做事后检验）。
+经典单因素 ANOVA 要求观测独立、各组误差近似正态，且组间方差相同。上例若以 .05 为显著性水平，F 检验提供了至少一对班级总体均值不同的证据。要判断具体组对，再看多重比较。
 
 ## 事后检验（post-hoc）
 
@@ -64,7 +64,7 @@ ANOVA 显著后想知道**到底是哪两组不一样**：
 TukeyHSD(aov_res)
 ```
 
-Tukey 给所有两两比较的差异和 p 值。
+Tukey 给出所有两两比较的均值差、同时置信区间和经过多重比较校正的 p 值。判断单个组对时看 `p adj`。
 
 ## factor 是关键
 
@@ -86,16 +86,16 @@ lm(formula = y ~ x, data = df)
 
 Coefficients:
             Estimate Std. Error t value Pr(>|t|)
-(Intercept)   1.5     0.6        2.5     0.04 *
-x             1.2     0.2        6.0     0.005 **
+(Intercept)   1.8000  0.9381     1.919   0.1508
+x             0.8000  0.2828     2.828   0.0663
 
-R-squared: 0.85, F-statistic p-value: 0.005
+R-squared: 0.7273, F-statistic p-value: 0.0663
 ```
 
 读法：
-- `Estimate`：系数（x 每加 1，y 平均加 1.2）
+- `Estimate`：系数（x 每加 1，模型拟合的 y 平均高 0.8）
 - `Pr(>|t|)`：每个系数的 p 值
-- `R-squared`：模型解释了 85% 的 y 方差
+- `R-squared`：模型在当前样本中解释了约 72.7% 的 y 变异
 - `F-statistic p-value`：整个模型显著吗
 
 ## 常见错误

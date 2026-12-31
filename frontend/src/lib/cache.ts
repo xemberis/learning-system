@@ -10,6 +10,7 @@ interface CacheEntry<T = unknown> {
 const store = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<unknown>>();
 const listeners = new Set<() => void>();
+const dashboardRefreshListeners = new Set<() => void>();
 
 let activeRequests = 0;
 const netListeners = new Set<(count: number) => void>();
@@ -53,12 +54,14 @@ export async function fetchCached<T>(
   const req = api
     .get<T>(url)
     .then((data) => {
-      store.set(url, { data, updatedAt: Date.now() });
-      listeners.forEach((fn) => fn());
+      if (inflight.get(url) === req) {
+        store.set(url, { data, updatedAt: Date.now() });
+        listeners.forEach((fn) => fn());
+      }
       return data;
     })
     .finally(() => {
-      inflight.delete(url);
+      if (inflight.get(url) === req) inflight.delete(url);
       if (!silent) bumpNetwork(-1);
     });
   inflight.set(url, req);
@@ -99,6 +102,21 @@ export function invalidateLearningCaches(): void {
   ]);
 }
 
+export function refreshDashboardAfterPendingSave(): void {
+  const prefix = '/api/dashboard';
+  invalidateCache([prefix]);
+  // A request started before the write might still return the old history.
+  for (const url of inflight.keys()) {
+    if (url.startsWith(prefix)) inflight.delete(url);
+  }
+  dashboardRefreshListeners.forEach((listener) => listener());
+}
+
+export function subscribeDashboardRefresh(listener: () => void): () => void {
+  dashboardRefreshListeners.add(listener);
+  return () => { dashboardRefreshListeners.delete(listener); };
+}
+
 export function useCachedQuery<T>(
   url: string | null,
   options?: { staleMs?: number },
@@ -114,12 +132,14 @@ export function useCachedQuery<T>(
   const [loading, setLoading] = useState<boolean>(() => Boolean(url && !getCached<T>(url)));
   const [error, setError] = useState<string>('');
   const urlRef = useRef(url);
+  const requestId = useRef(0);
   urlRef.current = url;
 
   const refresh = useCallback(
     async (force = false) => {
       const target = urlRef.current;
       if (!target) return;
+      const id = ++requestId.current;
       const cached = getCached<T>(target);
       if (cached !== undefined) {
         setData(cached);
@@ -131,15 +151,15 @@ export function useCachedQuery<T>(
       setError('');
       try {
         const fresh = await fetchCached<T>(target, { staleMs, force });
-        if (urlRef.current === target) {
+        if (urlRef.current === target && id === requestId.current) {
           setData(fresh);
         }
       } catch (e) {
-        if (urlRef.current === target) {
+        if (urlRef.current === target && id === requestId.current) {
           setError(e instanceof Error ? e.message : '加载失败');
         }
       } finally {
-        if (urlRef.current === target) {
+        if (urlRef.current === target && id === requestId.current) {
           setLoading(false);
         }
       }

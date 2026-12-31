@@ -3,6 +3,8 @@
 import re
 from decimal import Decimal, InvalidOperation
 
+from .r_display import display_scalar, display_vectors
+
 
 _NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
 _NUMBER_TOKEN = re.compile(_NUMBER)
@@ -16,6 +18,7 @@ _BASICS = "r/01_vectors_and_basics/"
 _APA = "r/06_mixed_apa/05_apa_t"
 _GROUP_MEAN = "r/03_dplyr/05_groupby_summarize"
 _DEPT_MEAN = "r/14_real_world_data/04_group_avg"
+_LOGRANK = "r/11_survival/03_logrank"
 _NAMED_SCALARS = {
     _BASICS + "04_vector_names": "Bob",
     "r/05_lm_anova/01_lm_coef": "x",
@@ -30,12 +33,25 @@ _CLUSTER_SIZES = {
     "r/12_clustering/02_scale_first",
     "r/12_clustering/04_hclust",
 }
+_NUMERIC_VECTORS = {
+    _BASICS + "03_vector_ops",
+    _BASICS + "05_vector_filter",
+    "r/02b_dataframe/04_apply_rowsum",
+    "r/09_purrr_map/01_map_sqrt",
+    "r/09_purrr_map/02_map2",
+    "r/09_purrr_map/04_keep",
+}
 _STRING_VECTORS = {
     "r/02_logic_and_summary/05_ifelse_vector",
     "r/10_stringr_lubridate/01_str_upper",
     "r/10_stringr_lubridate/05_str_detect",
 }
 _STRING_SCALARS = {
+    "r/02b_dataframe/02_filter_rows",
+    "r/03_dplyr/01_filter",
+    "r/03_dplyr/04_arrange",
+    "r/10_stringr_lubridate/06_date_parsing",
+    "r/14_real_world_data/03_clean_dept",
     "r/08_tidyr/03_separate",
     "r/10_stringr_lubridate/02_str_replace",
     "r/13_rmarkdown/03_knit_expand",
@@ -62,24 +78,6 @@ def _strip_index(line: str) -> str:
     return line[match.end():] if match is not None and match[1] == "1" else line
 
 
-def _vector(lines: list[str]) -> list[str]:
-    """Flatten R print continuation lines after checking their offsets."""
-    if not _PRINT_INDEX.match(lines[0]):
-        if len(lines) != 1:
-            raise ValueError("unindexed vector output spans multiple rows")
-        return lines[0].split()
-    tokens = []
-    for line in lines:
-        match = _PRINT_INDEX.match(line)
-        if match is None or match[1] != str(len(tokens) + 1):
-            raise ValueError("unexpected R vector continuation")
-        row = line[match.end():].split()
-        if not row:
-            raise ValueError("empty R vector line")
-        tokens.extend(row)
-    return tokens
-
-
 def _match_rows(lines, pattern, transform):
     values = []
     for line in lines:
@@ -90,21 +88,12 @@ def _match_rows(lines, pattern, transform):
     return values
 
 
-def _unquote(token: str) -> str:
-    if token.startswith('"') and token.endswith('"'):
-        return token[1:-1]
-    return token
-
-
-def _printed_string(line: str) -> str:
-    unindexed = _strip_index(line)
-    return _unquote(unindexed) if line != unindexed else line
-
-
 def _key(lines: list[str], problem_id: str):
+    if problem_id in {_APA, _GROUP_MEAN, _DEPT_MEAN} or problem_id in _STRING_SCALARS:
+        lines = [display_scalar(line) for line in lines]
     if problem_id == _APA:
         return _match_rows(
-            [_printed_string(line) for line in lines], _APA_T,
+            lines, _APA_T,
             lambda df, t, operator, p: (int(df), _decimal(t), operator, _decimal(p)),
         )
     if problem_id == _DEPT_MEAN:
@@ -114,10 +103,12 @@ def _key(lines: list[str], problem_id: str):
             lines, re.compile(rf"(\S+)\s+({_NUMBER})"),
             lambda label, value: (label, _decimal(value)),
         )
+    if problem_id == _LOGRANK:
+        return [_decimal(display_scalar(line).strip()) for line in lines]
     if problem_id in _STRING_VECTORS:
-        return [_unquote(token) for token in _vector(lines)]
+        return display_vectors(lines, character=True)
     if problem_id in _STRING_SCALARS:
-        return [_printed_string(line) for line in lines]
+        return lines
     if problem_id in _CLUSTER_SIZES:
         table_lines = lines[1:] if lines[0] == "" else lines
         if len(table_lines) == 2 and table_lines[0].split() == ["1", "2"]:
@@ -127,8 +118,8 @@ def _key(lines: list[str], problem_id: str):
     if (problem_id == "r/11_survival/02_survfit_median" and len(lines) == 2
             and lines[0] in {"median", "50%"}):
         lines = lines[1:]
-    if problem_id == _BASICS + "05_vector_filter":
-        return [_decimal(token) for token in _vector(lines)]
+    if problem_id in _NUMERIC_VECTORS:
+        return [[_decimal(token) for token in row] for row in display_vectors(lines)]
     lines = [_strip_index(line) for line in lines]
     try:
         return _numeric_rows(lines)

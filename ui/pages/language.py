@@ -10,6 +10,7 @@ from core.config import ai_disabled, is_public_deploy
 from core.judge import LOCAL_TIP_PREFIX, judge, save_judgement
 from core.loader import load_language
 from core.progress import ProgressDAO, format_local_ts
+from core.sql_equivalence import requires_outer_sort
 from ui.pending_judgements import awaiting_save, forget, remember
 from ui.components import (
     LANG_META, REVIEW_TARGET_KEY, RETURN_DESTINATIONS, RETURN_TARGET_KEY, get_return_target, get_review_target,
@@ -532,8 +533,10 @@ def _render_body(lang, topics, topic, dao):
         with st.container(border=True):
             section_title(active["title"])
             st.markdown(active.get("statement", ""))
-            if lang == "sql" and len(active.get("expected_rows") or []) > 1:
-                st.caption("本题返回多行。请在最外层查询用 ORDER BY 指定题目要求的顺序。")
+            if lang == "sql" and requires_outer_sort(
+                active.get("sql_order") or "auto", len(active.get("expected_rows") or [])
+            ):
+                st.caption("请在最外层查询用 ORDER BY 指定题目要求的顺序。")
         if lang == "sql" and active.get("setup_sql"):
             with st.expander("查看表结构和示例数据", expanded=False):
                 st.code(active["setup_sql"], language="sql", wrap_lines=True)

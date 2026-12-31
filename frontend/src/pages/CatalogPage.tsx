@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search } from 'lucide-react';
+import { ArrowRight, Search, X } from 'lucide-react';
 import { api, problemUrl } from '../lib/api';
 import { useCachedQuery } from '../lib/cache';
 import { useApp } from '../context/AppContext';
@@ -79,22 +79,33 @@ export function CatalogPage() {
     ...(!bootstrap?.public_deploy ? [{ key: 'draft', label: '本机草稿' }] : []),
   ];
 
+  const hasActiveFilters = Boolean(query.trim() || lang || state !== 'all' || localOnly);
+
+  const resetFilters = () => {
+    setQuery('');
+    setDebouncedQuery('');
+    setLang('');
+    setState('all');
+    setLocalOnly(false);
+    setPage(1);
+  };
+
   return (
     <div className="page-enter space-y-5">
-      <header className="border-b border-[#122B24]/8 pb-4">
-        <h1 className="text-2xl font-bold tracking-tight text-[#152522]">
+      <header className="border-b border-[#102821]/8 pb-4">
+        <h1 className="text-2xl font-bold tracking-tight text-[#13221F]">
           {bootstrap?.public_deploy ? '查找练习' : '找题与草稿'}
         </h1>
-        <p className="mt-1 text-sm text-[#657975]">
+        <p className="mt-1 text-sm text-[#536863]">
           按题名、专题、标签、题号或题面检索，多个词用空格组合。
         </p>
       </header>
 
-      {/* Search + 1-Click Pill Filters (No ugly native <select>!) */}
-      <div className="studio-card space-y-3 rounded-2xl p-4">
+      {/* Search + 1-Click Pill Filters */}
+      <div className="studio-card space-y-3 rounded-xl p-4">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex min-w-[220px] flex-1 items-center gap-2 rounded-xl border border-[#122B24]/12 bg-[#F9FBFA] px-3.5 py-2">
-            <Search className="h-4 w-4 text-[#657975]" />
+          <div className="flex min-w-[200px] flex-1 items-center gap-2 rounded-lg border border-[#102821]/12 bg-[#F8FAF9] px-3 py-2 transition-[border-color,background-color,box-shadow] duration-150 focus-within:border-[#1F6852] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#1F6852]/15">
+            <Search className="h-4 w-4 shrink-0 text-[#536863]" />
             <input
               value={query}
               onChange={(e) => {
@@ -102,10 +113,24 @@ export function CatalogPage() {
                 setPage(1);
               }}
               placeholder="例如：递归、group by、量规、去重…"
-              className="w-full bg-transparent text-sm text-[#152522] focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-sm text-[#13221F] placeholder-[#5C706B] focus:outline-none"
             />
+            {query && (
+              <button
+                type="button"
+                onClick={() => {
+                  setQuery('');
+                  setDebouncedQuery('');
+                  setPage(1);
+                }}
+                aria-label="清空关键词"
+                className="rounded-md p-0.5 text-[#536863] transition-colors hover:bg-[#EAF4EE] hover:text-[#13221F]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[#435753]">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-[#3B504B]">
             <input
               type="checkbox"
               checked={localOnly}
@@ -133,7 +158,7 @@ export function CatalogPage() {
                 className={`rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
                   lang === l.id
                     ? 'bg-[#1F6852] text-white'
-                    : 'bg-[#F2F5F3] text-[#657975] hover:bg-[#EAF4EE] hover:text-[#154A3A]'
+                    : 'bg-[#F0F4F2] text-[#536863] hover:bg-[#EAF4EE] hover:text-[#144435]'
                 }`}
               >
                 {l.name}
@@ -141,23 +166,25 @@ export function CatalogPage() {
             ))}
           </div>
 
-          {/* State Pills */}
-          <div className="inline-flex rounded-xl bg-[#EFF3F1] p-0.5">
-            {stateOptions.map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => {
-                  setState(opt.key);
-                  setPage(1);
-                }}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                  state === opt.key ? 'bg-white text-[#154A3A] shadow-2xs' : 'text-[#657975] hover:text-[#152522]'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
+          {/* State Pills (mobile-safe horizontal scroll) */}
+          <div className="max-w-full overflow-x-auto">
+            <div className="inline-flex rounded-lg bg-[#EFF3F1] p-0.5">
+              {stateOptions.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => {
+                    setState(opt.key);
+                    setPage(1);
+                  }}
+                  className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    state === opt.key ? 'bg-white text-[#144435] shadow-2xs' : 'text-[#536863] hover:text-[#13221F]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -166,32 +193,45 @@ export function CatalogPage() {
         <CardsSkeleton />
       ) : res ? (
         <div className="space-y-3">
-          <div className="text-xs text-[#657975] tabular-nums">
+          <div className="text-xs text-[#536863] tabular-nums">
             共 {res.total} 项 · 第 {res.page} / {res.pages} 页
           </div>
           {res.items.length === 0 ? (
-            <div className="studio-card rounded-2xl p-10 text-center text-sm text-[#657975]">
-              没有匹配的练习，可减少关键词或清除筛选。
+            <div className="studio-card rounded-xl p-10 text-center text-sm text-[#536863] space-y-3">
+              <div>没有匹配的练习，可减少关键词或调整筛选条件。</div>
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="btn-tactile rounded-lg border border-[#102821]/12 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#144435] hover:bg-[#EAF4EE]"
+                >
+                  重置筛选条件
+                </button>
+              )}
             </div>
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
               {res.items.map((item) => {
                 const rKey = `${item.lang}:${item.problem_id}`;
                 return (
-                  <div key={rKey} className="studio-card-hover flex flex-col justify-between rounded-2xl p-4 space-y-2.5">
-                    <div className="space-y-1.5">
+                  <div key={rKey} className="studio-card-hover flex flex-col justify-between rounded-xl p-4 space-y-2.5">
+                    <div className="min-w-0 space-y-1.5">
                       <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <CourseBadge lang={item.lang} size="xs" />
-                          <div className="truncate font-bold text-[#152522]">{item.title}</div>
+                        <div className="flex min-w-0 flex-1 items-start gap-2">
+                          <span className="mt-0.5 shrink-0">
+                            <CourseBadge lang={item.lang} size="xs" />
+                          </span>
+                          <div className="min-w-0 flex-1 line-clamp-2 break-words font-bold text-[#13221F]">
+                            {item.title}
+                          </div>
                         </div>
                         <span
-                          className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                             item.status === 'solved'
                               ? 'bg-[#EAF4EE] text-[#126B57]'
                               : item.status === 'wrong'
                                 ? 'bg-[#FFF0F1] text-[#C83E4D]'
-                                : 'bg-[#F2F5F3] text-[#657975]'
+                                : 'bg-[#F0F4F2] text-[#536863]'
                           }`}
                         >
                           {item.status === 'solved'
@@ -203,13 +243,13 @@ export function CatalogPage() {
                                 : '已下架'}
                         </span>
                       </div>
-                      <div className="text-xs text-[#657975]">
+                      <div className="break-words text-xs text-[#536863]">
                         {item.topic || '已下架课程'}
                         {item.is_open ? ' · AI 评分' : ''}
                       </div>
-                      {item.excerpt && <p className="line-clamp-2 text-xs text-[#657975]">{item.excerpt}</p>}
+                      {item.excerpt && <p className="line-clamp-2 break-words text-xs leading-5 text-[#536863]">{item.excerpt}</p>}
                       {item.saved_at && (
-                        <div className="text-[11px] font-medium text-[#154A3A]">本机草稿 · {item.saved_at}</div>
+                        <div className="text-[11px] font-medium text-[#144435] tabular-nums">本机草稿 · {item.saved_at}</div>
                       )}
                     </div>
 
@@ -218,21 +258,22 @@ export function CatalogPage() {
                         <button
                           type="button"
                           onClick={() => navigate(problemUrl(item.lang, item.problem_id, { return_to: 'catalog' }))}
-                          className="rounded-xl border border-[#1F6852]/35 bg-[#EAF4EE]/40 px-3 py-1.5 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                          className="btn-tactile inline-flex items-center gap-1 rounded-lg border border-[#1F6852]/35 bg-[#EAF4EE]/45 px-3 py-1.5 text-xs font-semibold text-[#144435] hover:bg-[#EAF4EE]"
                         >
-                          {item.saved_at ? '打开原题与草稿 →' : '练习这道题 →'}
+                          <span>{item.saved_at ? '打开原题与草稿' : '练习这道题'}</span>
+                          <ArrowRight className="h-3.5 w-3.5" />
                         </button>
                       ) : (
                         <button
                           type="button"
                           onClick={() => previewRetired(item)}
-                          className="rounded-xl border border-[#122B24]/12 px-3 py-1.5 text-xs font-semibold text-[#657975]"
+                          className="rounded-lg border border-[#102821]/12 px-3 py-1.5 text-xs font-semibold text-[#536863] transition-colors hover:bg-[#F4F6F5]"
                         >
                           {retiredDraft[rKey] ? '收起保留草稿' : '查看保留草稿'}
                         </button>
                       )}
                       {retiredDraft[rKey] && (
-                        <pre className="custom-scroll mt-2 max-h-40 overflow-auto rounded-xl bg-[#101917] p-2.5 font-mono text-[11px] text-[#E4EFEA]">
+                        <pre className="custom-scroll mt-2 max-h-40 overflow-auto rounded-lg bg-[#101917] p-2.5 font-mono text-[11px] text-[#E4EFEA]">
                           {retiredDraft[rKey]}
                         </pre>
                       )}
@@ -249,18 +290,18 @@ export function CatalogPage() {
                 type="button"
                 disabled={page <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="rounded-xl border border-[#122B24]/10 bg-white px-3 py-1.5 disabled:opacity-40"
+                className="rounded-lg border border-[#102821]/10 bg-white px-3 py-1.5 transition-colors hover:bg-[#F4F6F5] disabled:opacity-40"
               >
                 上一页
               </button>
-              <span className="text-[#657975]">
+              <span className="text-[#536863]">
                 第 {res.page} / {res.pages} 页
               </span>
               <button
                 type="button"
                 disabled={page >= res.pages}
                 onClick={() => setPage((p) => p + 1)}
-                className="rounded-xl border border-[#122B24]/10 bg-white px-3 py-1.5 disabled:opacity-40"
+                className="rounded-lg border border-[#102821]/10 bg-white px-3 py-1.5 transition-colors hover:bg-[#F4F6F5] disabled:opacity-40"
               >
                 下一页
               </button>

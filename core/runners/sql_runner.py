@@ -194,8 +194,9 @@ class SQLRunner(BaseRunner):
                     rows=rows,
                     elapsed_ms=int((time.time() - t0) * 1000),
                 )
-                # Keep RunResult dataclass fields strictly to the documented 8; attach column headers out-of-band.
-                setattr(res, "_headers", headers)
+                # SQL-only metadata. Text clipping does not imply missing result rows.
+                res._headers = headers
+                res._rows_truncated = truncated
                 return res
             finally:
                 timer.cancel()

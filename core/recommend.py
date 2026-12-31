@@ -162,9 +162,8 @@ def recommend(n: int = 5, dao: Optional[ProgressDAO] = None, *, pause_ai: bool =
         except Exception:
             ready_transfer_keys = set()
         try:
-            from core.behavior_diag import overconfident_problem_keys, rote_risk_topics
-            overconf_keys = overconfident_problem_keys(d) if wrong_ids else set()
-            rote_topics = rote_risk_topics(d)
+            from core.behavior_diag import recommendation_signals
+            overconf_keys, rote_topics = recommendation_signals(d)
         except Exception:
             overconf_keys = set()
             rote_topics = set()

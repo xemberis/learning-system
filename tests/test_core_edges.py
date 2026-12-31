@@ -237,7 +237,7 @@ def test_open_answer_cache_returns_full_consistent_result(monkeypatch):
     ai_review._feedback_cache.clear()
 
 
-def test_low_level_ai_call_handles_success_errors_and_model_override(monkeypatch):
+def test_low_level_ai_call_handles_success_errors_and_model_override(monkeypatch, mock_ai_transport):
     captured = {}
 
     def success(*args, **kwargs):

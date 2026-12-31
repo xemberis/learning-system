@@ -22,10 +22,10 @@ starter_code: |
 
   # 画箱线图并保存
 rubric:
-  - "使用了 boxplot 或 plt.boxplot"
-  - "按部门分组了"
-  - "旋转了 X 轴标签"
-  - "保存为 png"
+  - "读取 hr_employees.csv，用 Matplotlib 绘制按部门分组的薪资箱线图，每个部门一个箱体，接受等效绘法"
+  - "标题为 Salary Distribution by Department"
+  - "X 轴部门标签旋转 45 度"
+  - "保存为 output.png"
 reference_answer: |
   import pandas as pd
   import matplotlib.pyplot as plt

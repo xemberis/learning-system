@@ -1,0 +1,1 @@
+function i(t){if(t===null||!Number.isFinite(t))return"等待复测";if(t<=0)return"已开放";if(t<1/60)return"不足 1 分钟";const r=Math.ceil(Math.round(t*36e8)/6e7),n=Math.floor(r/60),e=r%60;return n?e?`${n} 小时 ${e} 分钟`:`${n} 小时`:`${e} 分钟`}export{i as t};

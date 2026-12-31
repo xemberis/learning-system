@@ -3,7 +3,7 @@ topic: "08_exists"
 difficulty: 2
 tags: ["not-exists"]
 statement: |
-  用 NOT EXISTS 找出**没有学生**的部门，输出 name。
+  用 `NOT EXISTS` 找出**没有学生**的部门，输出 `name`。未分配部门的学生不属于任何部门。
 
   期望 1 行：Finance。
 starter_code: |
@@ -14,10 +14,10 @@ setup_sql: |
   CREATE TABLE departments (id INTEGER, name TEXT);
   INSERT INTO departments VALUES (1,'HR'),(2,'Eng'),(3,'Finance');
   CREATE TABLE students (id INTEGER, name TEXT, dept_id INTEGER);
-  INSERT INTO students VALUES (1,'Alice',1),(2,'Bob',2);
+  INSERT INTO students VALUES (1,'Alice',1),(2,'Bob',2),(3,'Cathy',NULL);
 expected_rows:
   - ["Finance"]
 hints:
   - "NOT EXISTS 取反"
-  - "比 NOT IN 安全（NULL 不会出问题）"
+  - "直接用 NOT IN 时，子查询返回的 NULL 会妨碍判断。先排除 NULL 才能在本题中替代 NOT EXISTS"
   - "结果只 1 行不需要 ORDER BY"

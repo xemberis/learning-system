@@ -1,6 +1,8 @@
 """Diagnostic quiz & review endpoints."""
 from __future__ import annotations
 
+import sqlite3
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from api.deps import get_dao
@@ -65,7 +67,13 @@ def submit_diagnostic(body: DiagnosticSubmitRequest, dao: ProgressDAO = Depends(
     if missing:
         raise HTTPException(status_code=400, detail=f"还有 {len(missing)} 题未作答：第 {', '.join(map(str, missing))} 题")
     result = evaluate_diagnostic(body.answers)
+    invalid = [i + 1 for i, q in enumerate(DIAGNOSTIC_QUESTIONS) if q["id"] not in result["choices"]]
+    if invalid:
+        raise HTTPException(status_code=400, detail=f"请重新选择第 {', '.join(map(str, invalid))} 题的有效选项。")
     if not is_public_deploy():
-        save_diagnostic_result(dao, result)
+        try:
+            save_diagnostic_result(dao, result)
+        except sqlite3.Error as exc:
+            raise HTTPException(status_code=503, detail="暂时无法保存诊断结果，请稍后再次提交。") from exc
     review_rows = _enrich_review_rows(diagnostic_review(result))
     return {"result": result, "review": review_rows}

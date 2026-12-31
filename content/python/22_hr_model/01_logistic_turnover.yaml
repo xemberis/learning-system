@@ -23,10 +23,10 @@ starter_code: |
 
   # 构造 X, y → 训练 → 输出准确率
 rubric:
-  - "正确构造了二分类目标变量（离职=1，在职=0）"
-  - "选择了合理的特征列"
-  - "用了 train_test_split 80/20"
-  - "输出了 accuracy score"
+  - "读取 hr_employees.csv，leave_date 非空记为离职 1，空值记为在职 0"
+  - "特征为 salary、performance_score、satisfaction_score、training_hours、age 五列"
+  - "按 80/20 划分训练集与测试集，random_state=42"
+  - "用训练集拟合 LogisticRegression，输出测试集的准确率并显示 2 位小数"
 reference_answer: |
   import pandas as pd
   from sklearn.linear_model import LogisticRegression

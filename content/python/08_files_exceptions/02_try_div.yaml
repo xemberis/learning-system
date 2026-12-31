@@ -17,6 +17,10 @@ expected_output: |
 tests:
   - stdin: "10 3\n"
     expected_output: "3\n"
+  - stdin: "10 0\n"
+    expected_output: "cannot divide by zero\n"
+  - stdin: "-10 3\n"
+    expected_output: "-4\n"
 hints:
   - "try: print(a // b)"
   - "except ZeroDivisionError: print('cannot divide by zero')"

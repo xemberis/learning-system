@@ -7,6 +7,9 @@ import json
 from typing import Dict, List, Optional
 from core.progress import ProgressDAO
 
+DIAGNOSTIC_RESULT_KEY = "diagnostic_result"
+DIAGNOSTIC_RECOMMENDATION_KEY = "diagnostic_recommendation"
+
 DIAGNOSTIC_QUESTIONS = [
     {
         "id": "d1_python_read",
@@ -149,14 +152,18 @@ def evaluate_diagnostic(answers: Dict[str, int]) -> Dict:
 def save_diagnostic_result(dao: ProgressDAO, result: Dict) -> None:
     """保存诊断结果到 meta 表。"""
     dao.set_meta_batch({
-        "diagnostic_result": json.dumps(result, ensure_ascii=False),
-        "diagnostic_recommendation": result["recommendation_key"],
+        DIAGNOSTIC_RESULT_KEY: json.dumps(result, ensure_ascii=False),
+        DIAGNOSTIC_RECOMMENDATION_KEY: result["recommendation_key"],
     })
 
 
 def get_diagnostic_result(dao: ProgressDAO) -> Optional[Dict]:
     """读取现有或迁移的总分。导航和说明只采用本地路径表，不使用导入的任意文本。"""
-    raw = dao.get_meta("diagnostic_result")
+    return decode_diagnostic_result(dao.get_meta(DIAGNOSTIC_RESULT_KEY))
+
+
+def decode_diagnostic_result(raw: Optional[str]) -> Optional[Dict]:
+    """Return the summary and canonical recommendation supported by this version."""
     if not raw:
         return None
     try:

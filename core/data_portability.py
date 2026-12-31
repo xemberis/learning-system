@@ -25,7 +25,12 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterable, List, Optional
 
-from core.progress import ProgressDAO
+from core.achievements import EARNED_BADGES_KEY, merge_earned_badges
+from core.diagnostic import DIAGNOSTIC_RECOMMENDATION_KEY, DIAGNOSTIC_RESULT_KEY, decode_diagnostic_result
+from core.progress import PRACTICE_PASS_CLOCK_PREFIX, ProgressDAO
+from core.record_time import strictly_newer, utc_key
+from core.review_interval import valid_review_numbers
+from core.self_check import FIRST_ANSWER_PREFIX
 from core.transfer_links import AttemptLinks, insert_history
 
 FORMAT_NAME = "learning-system-export"
@@ -140,6 +145,16 @@ def _validate(payload: dict) -> Optional[str]:
                   "rubric_scores", "learning_events", "meta"):
         if table not in data or not isinstance(data[table], list):
             return f"缺少表数据: {table}"
+    for position, row in enumerate(data["attempts"], 1):
+        if not isinstance(row, dict):
+            continue
+        passed = row.get("passed")
+        if passed is None:
+            return f"第 {position} 条作答缺少判定结果，请检查备份文件。"
+        if isinstance(passed, str):
+            passed = passed.strip()
+        if passed not in (False, True, "0", "1"):
+            return f"第 {position} 条作答的判定结果无效，请检查备份文件。"
     return None
 
 
@@ -215,12 +230,20 @@ def _valid_due_date(value):
         return False
 
 
+def valid_review_row(row: dict) -> bool:
+    """导入与只读预览共用默认值、整数界限及日历条件。"""
+    return valid_review_numbers(
+        row.get("interval_days", 3), row.get("ease", 2.0), row.get("review_streak", 0)
+    ) and _valid_due_date(row.get("next_due_date"))
+
+
 def _merge_tables(dao: ProgressDAO, data: dict, *, dedup=False) -> dict:
     stats = {"attempts": 0, "learning_events": 0, "rubric_scores": 0,
              "problems_status": 0, "review_state": 0, "meta": 0}
 
     # 保留源库编号只作查找，每条作答用 SQLite 实际分配的主键。不能假设目标 id 连续。
     links = AttemptLinks(data["attempts"], data["rubric_scores"], data["learning_events"])
+    copied_pass_clocks = []
     for position, row in enumerate(data["attempts"], 1):
         if not isinstance(row, dict):
             continue
@@ -230,6 +253,14 @@ def _merge_tables(dao: ProgressDAO, data: dict, *, dedup=False) -> dict:
         stats["attempts"] += added
         if copied:
             links.copied.add(position)
+        if added and row.get("lang") == "agent_dev" and row.get("transfer_id"):
+            clock_key = PRACTICE_PASS_CLOCK_PREFIX + row["transfer_id"]
+            if copied:
+                copied_pass_clocks.append((clock_key, links.destination[position]))
+            else:
+                # After a prior deletion the destination may have an orphaned clock.
+                # A restored attempt uses the incoming archive clock, if one exists.
+                dao.conn.execute("DELETE FROM meta WHERE key=?", (clock_key,))
 
     for table in ("learning_events", "rubric_scores"):
         for row in data[table]:
@@ -254,8 +285,7 @@ def _merge_tables(dao: ProgressDAO, data: dict, *, dedup=False) -> dict:
             "VALUES (?,?,?,?) "
             "ON CONFLICT(lang, problem_id) DO UPDATE SET "
             "status=excluded.status, last_attempt_ts=excluded.last_attempt_ts "
-            "WHERE julianday(excluded.last_attempt_ts) > julianday(problems_status.last_attempt_ts) "
-            "OR (julianday(problems_status.last_attempt_ts) IS NULL AND julianday(excluded.last_attempt_ts) IS NOT NULL)",
+            "WHERE record_newer(excluded.last_attempt_ts, problems_status.last_attempt_ts)",
             (r.get("lang"), r.get("problem_id"), r.get("status"), r.get("last_attempt_ts")))
         stats["problems_status"] += 1
     skipped_review = 0
@@ -267,10 +297,7 @@ def _merge_tables(dao: ProgressDAO, data: dict, *, dedup=False) -> dict:
         st = r.get("review_streak", 0)
         # l1006-02/l1004-13 折中案：值域外行跳过不导入＋计数告警（不整份拒绝、
         # 不删数据——脏行仍留在导出文件中可人工修）；与写侧夹钳同域。
-        if not (isinstance(iv, (int, float)) and not isinstance(iv, bool) and 0 <= iv <= 30
-                and isinstance(ez, (int, float)) and not isinstance(ez, bool) and 1.5 <= ez <= 2.0
-                and isinstance(st, (int, float)) and not isinstance(st, bool) and st >= 0
-                and _valid_due_date(r.get("next_due_date"))):
+        if not valid_review_row(r):
             skipped_review += 1
             continue
         dao.conn.execute(
@@ -281,26 +308,108 @@ def _merge_tables(dao: ProgressDAO, data: dict, *, dedup=False) -> dict:
             "interval_days=excluded.interval_days, ease=excluded.ease, "
             "review_streak=excluded.review_streak, next_due_date=excluded.next_due_date, "
             "last_result=excluded.last_result, updated_ts=excluded.updated_ts "
-            "WHERE julianday(excluded.updated_ts) > julianday(review_state.updated_ts) "
-            "OR (julianday(review_state.updated_ts) IS NULL AND julianday(excluded.updated_ts) IS NOT NULL)",
-            (r.get("lang"), r.get("problem_id"), iv, ez, st,
+            "WHERE record_newer(excluded.updated_ts, review_state.updated_ts)",
+            (r.get("lang"), r.get("problem_id"), int(iv), ez, int(st),
              r.get("next_due_date"), r.get("last_result"), r.get("updated_ts")))
         stats["review_state"] += 1
     if skipped_review:
         print(f"[import] review_state 跳过 {skipped_review} 行值域外数据"
-              f"（interval∈[0,30], ease∈[1.5,2.0], streak≥0，到期日期需有效）——原始行保留在导出文件中")
+              f"（间隔为 0 至 30 整天，倍率为 1.5 至 2.0，连续次数为非负 64 位整数，到期日期需有效）——原始行保留在导出文件中")
         stats["review_state_skipped"] = skipped_review
+    diagnostic_keys = (DIAGNOSTIC_RESULT_KEY, DIAGNOSTIC_RECOMMENDATION_KEY)
+    diagnostic_handled = _merge_diagnostic_meta(dao, data["meta"])
     for r in data["meta"]:
         if not isinstance(r, dict) or not r.get("key"):
             continue
+        if diagnostic_handled and r["key"] in diagnostic_keys:
+            stats["meta"] += 1
+            continue
+        if r["key"] == EARNED_BADGES_KEY:
+            _merge_badge_row(dao, r)
+            stats["meta"] += 1
+            continue
+        # A practice pass clock belongs to one immutable attempt; reimport cannot retime it.
+        keep_incoming = (False if isinstance(r["key"], str) and r["key"].startswith(PRACTICE_PASS_CLOCK_PREFIX)
+                         else _first_answer_precedence(dao, r["key"], r.get("value")))
         dao.conn.execute(
             "INSERT INTO meta (key, value, updated_ts) VALUES (?,?,?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ts=excluded.updated_ts "
-            "WHERE julianday(excluded.updated_ts) > julianday(meta.updated_ts) "
-            "OR (julianday(meta.updated_ts) IS NULL AND julianday(excluded.updated_ts) IS NOT NULL)",
-            (r.get("key"), r.get("value"), r.get("updated_ts")))
+            "WHERE COALESCE(?, record_newer(excluded.updated_ts, meta.updated_ts))",
+            (r.get("key"), r.get("value"), r.get("updated_ts"), keep_incoming))
         stats["meta"] += 1
+    for clock_key, attempt_id in copied_pass_clocks:
+        dao.conn.execute(
+            "INSERT INTO meta (key, value, updated_ts) "
+            "SELECT ? || t.transfer_id, m.value, m.updated_ts FROM transfer_ids t JOIN meta m ON m.key=? "
+            "WHERE t.kind='attempts' AND t.local_id=?",
+            (PRACTICE_PASS_CLOCK_PREFIX, clock_key, attempt_id),
+        )
     return stats
+
+
+def _merge_diagnostic_meta(dao: ProgressDAO, rows: list[dict]) -> bool:
+    """Restore one readable diagnostic and its recommendation as a single snapshot."""
+    results = [row for row in rows if isinstance(row, dict) and row.get("key") == DIAGNOSTIC_RESULT_KEY]
+    if not results:
+        return False
+
+    current = decode_diagnostic_result(dao.get_meta(DIAGNOSTIC_RESULT_KEY))
+    clock = dao.get_meta_ts(DIAGNOSTIC_RESULT_KEY)
+    selected = None
+    for row in results:
+        incoming = decode_diagnostic_result(row.get("value"))
+        if incoming is None or (current is not None and not strictly_newer(row.get("updated_ts"), clock)):
+            continue
+        current, clock, selected = incoming, row.get("updated_ts"), row
+    if selected is not None:
+        stamp = clock if isinstance(clock, str) else ""
+        values = [(DIAGNOSTIC_RESULT_KEY, selected["value"], stamp)]
+        if (dao.get_meta(DIAGNOSTIC_RECOMMENDATION_KEY) is not None
+                or any(isinstance(row, dict) and row.get("key") == DIAGNOSTIC_RECOMMENDATION_KEY for row in rows)):
+            values.append((DIAGNOSTIC_RECOMMENDATION_KEY, current["recommendation_key"], stamp))
+        dao.conn.executemany(
+            "INSERT INTO meta(key,value,updated_ts) VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ts=excluded.updated_ts",
+            values,
+        )
+    return current is not None
+
+
+def _first_answer_clock(raw):
+    try:
+        answer = json.loads(raw)
+    except (TypeError, ValueError, RecursionError):
+        return None
+    if (not isinstance(answer, dict) or type(answer.get("choice")) is not int
+            or not isinstance(answer.get("reason"), str) or not answer["reason"].strip()):
+        return None
+    return utc_key(answer.get("ts"))
+
+
+def _first_answer_precedence(dao: ProgressDAO, key, value) -> bool | None:
+    """Use the earliest identifiable locked answer; keep the local note on a clock tie."""
+    if not isinstance(key, str) or not key.startswith(FIRST_ANSWER_PREFIX):
+        return None
+    incoming = _first_answer_clock(value)
+    local = _first_answer_clock(dao.get_meta(key))
+    if incoming is None and local is None:
+        return None
+    return incoming is not None and (local is None or incoming < local)
+
+
+def _merge_badge_row(dao: ProgressDAO, row: dict) -> None:
+    # Unlocks are cumulative, even after the conditions for a badge stop holding.
+    local = dao.conn.execute("SELECT value, updated_ts FROM meta WHERE key=?", (EARNED_BADGES_KEY,)).fetchone()
+    local_value, local_ts = local if local else (None, None)
+    value = merge_earned_badges(local_value, row.get("value"))
+    incoming_ts = row.get("updated_ts")
+    stamp = incoming_ts if strictly_newer(incoming_ts, local_ts) else local_ts
+    if (value, stamp) != local:
+        dao.conn.execute(
+            "INSERT INTO meta(key,value,updated_ts) VALUES (?,?,COALESCE(?,record_stamp(NULL))) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_ts=excluded.updated_ts",
+            (EARNED_BADGES_KEY, value, stamp),
+        )
 
 
 def export_json(dao: ProgressDAO) -> str:

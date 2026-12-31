@@ -19,4 +19,4 @@ expected_output: |
 hints:
   - "fit <- glm(leave ~ years, data=df, family=binomial)"
   - "cat(round(AIC(fit), 2), \"\\n\")"
-  - "AIC 越小越好；用于比较不同模型"
+  - "对同一响应、相同观测及兼容似然的候选模型，较小的 AIC 表示更好的相对拟合与复杂度权衡。"

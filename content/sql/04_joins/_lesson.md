@@ -55,6 +55,8 @@ LEFT JOIN departments d ON s.dept_id = d.id;
 
 ON 后面是**连接条件**——告诉数据库"这两张表怎么对上"。最常见就是 "外键 = 主键"。
 
+做 `LEFT JOIN` 时，过滤右表的位置会改变结果。想保留所有学生，但只显示匹配到的 HR 部门，把 `d.name = 'HR'` 写进 `ON`。想在连接后只留下 HR 学生，把它写进 `WHERE`。后一种写法会去掉右表没有匹配的行，因为这些行的 `d.name` 是 `NULL`。
+
 ## 表别名（alias）
 
 ```sql
@@ -79,7 +81,7 @@ INNER JOIN courses c ON s.course_id = c.id;
 ## 常见错误
 
 1. **没用别名导致歧义**：两表都有 `name` 列，`SELECT name` 报"列不明确"
-2. **ON 写成 WHERE 风格**：`ON s.dept_id = 1` 这种把过滤条件写进 ON——能跑但语义乱；过滤用 WHERE
+2. **漏写两表如何匹配**：光写 `ON s.dept_id = 1` 只限制左表，没指明右表对应哪一行。先补上 `s.dept_id = d.id`，再按是否要保留未匹配行决定过滤放在哪里。
 3. **忘了 INNER 和 LEFT 的区别**：用 INNER 时，**左表 dept_id 为 NULL 的学生会被丢掉**
 4. **逗号连接（旧 SQL）**：`FROM students, departments WHERE ...`——能跑但容易写错；**永远用显式 JOIN 关键字**
 

@@ -45,21 +45,23 @@ FROM students;
 | `RANK` | 1, 1, 3, 4（并列共享 + 后面跳号） |
 | `DENSE_RANK` | 1, 1, 2, 3（并列共享 + **不跳号**） |
 
-要"取每班前 N 名"——用 ROW_NUMBER（保证连续）+ 外层 WHERE 过滤。
+要每班最多取前 N 条记录，可以用 `ROW_NUMBER` 编号，再到外层 `WHERE` 筛选。同分时加一个能打破并列的排序键。要保留第 N 名的所有同分者，可按分数用 `RANK` 编号。
 
 ## LAG / LEAD：取前一行 / 后一行
 
 ```sql
 SELECT date, sales,
-  LAG(sales)  OVER (ORDER BY date) AS yesterday,
-  LEAD(sales) OVER (ORDER BY date) AS tomorrow
+  LAG(sales)  OVER (ORDER BY date) AS prev_sales,
+  LEAD(sales) OVER (ORDER BY date) AS next_sales
 FROM daily;
 ```
 
 - `LAG(列, n=1)`：往**前** n 行的值
 - `LEAD(列, n=1)`：往**后** n 行的值
 
-环比就是 `(sales - LAG(sales)) / LAG(sales)`。
+`LAG` 按排序找上一条记录。缺少昨天的记录时，上一条记录可能来自更早的日期。要对比自然日中的昨天，先检查两条日期是否相差一天。
+
+算相对上一条的变化率时，先用 `LAG` 取出 `prev_sales`，再计算 `(sales - prev_sales) * 1.0 / NULLIF(prev_sales, 0)`。乘 `1.0` 可以保留小数。从 100 增到 120，结果是 `0.2`，也就是 20%。前值为零或缺失时，变化率返回 `NULL`。
 
 ## 窗口聚合 vs GROUP BY
 
@@ -89,4 +91,4 @@ AVG(score) OVER (PARTITION BY class ORDER BY id)  -- 累计平均
 
 ## 现在做练习
 
-5 道题：班内排名、班平均、累计求和、LAG 环比、TOP 2 子查询。
+5 道题：班内排名、班平均、累计求和、上一条销量、每班前 2 人。

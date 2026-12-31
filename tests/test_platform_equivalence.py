@@ -43,6 +43,24 @@ def test_python_contracts(name, valid, wrong):
     assert not _check("python", p, wrong)
 
 
+@pytest.mark.parametrize("output,passed,swapped", [
+    ("0 0 0\t1 1 1", True, False),
+    ("1 1 1 0 0 0", True, True),
+    ("\t1 1 1\t0 0 0\t", True, True),
+    ("1 1 1\n0 0 0", False, False),
+    ("1 1 0\t1 0 0", False, False),
+    ("01 1 1\t0 0 0", False, False),
+    ("1 1 1\t00 0", False, False),
+])
+def test_python_cluster_labels_keep_the_same_field_spacing_rules(output, passed, swapped):
+    problem = _problems("python")["14_sklearn_intro/05_kmeans"]
+    fake = SimpleNamespace(run=lambda *a, **kw: RunResult(True, output))
+    actual, _, hint = judge._run_test_cases(fake, "python", "", problem.to_dict())
+    assert actual is passed
+    if swapped:
+        assert "两组的编号可以互换" in hint
+
+
 def test_all_python_cases_reject_extra_output():
     for p in _problems("python").values():
         if p.judge_mode != "run":

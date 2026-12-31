@@ -40,7 +40,7 @@ def _count(dao, sql, *args):
     return dao.conn.execute(sql, args).fetchone()[0]
 
 
-def test_1_run臂断线_llm_degraded位_true且attempts计数不变(dao, no_llm):
+def test_1_run臂断线_llm_degraded位_true且attempts计数不变(dao, no_llm, mock_ai_transport):
     from core.judge import judge
     r = judge("python", PROBLEM, CODE, dao=dao)
     assert r.passed is True
@@ -64,7 +64,7 @@ def test_1_run臂在线_llm_degraded位_false(dao, monkeypatch):
     assert payload["llm_degraded"] is False, payload
 
 
-def test_2_开放题断线发ai_open_degraded且零attempt(dao, no_llm):
+def test_2_开放题断线发ai_open_degraded且零attempt(dao, no_llm, mock_ai_transport):
     from core.judge import judge
     r = judge("python", OPEN_P, "我的回答", dao=dao)
     assert r.passed is False
@@ -78,7 +78,7 @@ def test_2_开放题断线发ai_open_degraded且零attempt(dao, no_llm):
     assert dao.get_status("python", OPEN_P["id"]) == "unseen"
 
 
-def test_3_脏JSON_degraded位_true且attempt照写(dao, monkeypatch):
+def test_3_脏JSON_degraded位_true且attempt照写(dao, monkeypatch, mock_ai_transport):
     """llm_ok=True 但 score=None（脏 JSON）⇒ attempt 照写＋ai_open_scored degraded 显式位。"""
     def dirty_grade(lang, problem, answer):
         return {"passed": True, "score": None, "feedback": "文本在但分没了", "llm_ok": True}
@@ -95,7 +95,7 @@ def test_3_脏JSON_degraded位_true且attempt照写(dao, monkeypatch):
     assert _count(dao, "SELECT COUNT(*) FROM rubric_scores WHERE problem_id=?", OPEN_P["id"]) == 0
 
 
-def test_3_干净JSON_degraded位_false(dao, monkeypatch):
+def test_3_干净JSON_degraded位_false(dao, monkeypatch, mock_ai_transport):
     def good_grade(lang, problem, answer):
         return {"passed": True, "score": 90, "feedback": "好",
                 "dimensions": [{"name": "清晰度", "score": 90}], "llm_ok": True}

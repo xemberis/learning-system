@@ -19,7 +19,7 @@ def dao(tmp_path):
     d.close()
 
 
-def test_python_correct_marks_solved(fake_review, dao):
+def test_python_correct_marks_solved(fake_review, dao, mock_ai_transport):
     problem = {
         "id": "python/t/01",
         "title": "say hello",
@@ -82,7 +82,7 @@ def test_normalizes_trailing_newline(fake_review, dao):
 # 开放题（judge_mode=ai_open）—— AI 评分路径
 # -------------------------------------------------------------------
 
-def test_ai_open_passed(monkeypatch, dao):
+def test_ai_open_passed(monkeypatch, dao, mock_ai_transport):
     """开放题判为通过；DAO 记 solved，且不跑 runner（run_result is None）。"""
     def fake_grade(lang, problem, answer):
         return {"passed": True, "score": 90, "feedback": "OK", "llm_ok": True}
@@ -101,7 +101,7 @@ def test_ai_open_passed(monkeypatch, dao):
     assert dao.get_status("python", "python/open01") == "solved"
 
 
-def test_ai_open_d4_passed_eases_down(monkeypatch, dao):
+def test_ai_open_d4_passed_eases_down(monkeypatch, dao, mock_ai_transport):
     """l1006-01/l1004-12 丢参修复直测：ai_open d4 题答对 ⇒ ease 降档分支触发（2.0→1.9）。
     修前三参丢 difficulty，ease 恒 2.0；修后四参按真值计分。"""
     def fake_grade(lang, problem, answer):
@@ -116,7 +116,7 @@ def test_ai_open_d4_passed_eases_down(monkeypatch, dao):
         ("python", "python/open03")).fetchone()
     assert row == (6, 1.9, 1), row          # d4: ease 2.0-0.1=1.9；interval max(4, int(3*2.0))=6
 
-def test_ai_open_failed(monkeypatch, dao):
+def test_ai_open_failed(monkeypatch, dao, mock_ai_transport):
     """开放题判为未通过；DAO 记 wrong。"""
     def fake_grade(*a, **kw):
         return {"passed": False, "score": 40, "feedback": "bad", "llm_ok": True}
@@ -141,7 +141,7 @@ def test_ai_open_llm_unavailable_no_record(monkeypatch, dao):
     assert not any(m["problem_id"] == "python/open03" for m in dao.list_mistakes())
 
 
-def test_ai_open_no_runner_for_unknown_lang(monkeypatch, dao):
+def test_ai_open_no_runner_for_unknown_lang(monkeypatch, dao, mock_ai_transport):
     """开放题分支在语言检查之前——即使 lang 没有 runner 也能评判。"""
     monkeypatch.setattr(
         judge_mod, "grade_open_answer",

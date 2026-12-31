@@ -72,7 +72,7 @@ def test_home_shows_full_review_counts_and_opens_queue(tmp_path, monkeypatch):
     assert f"code::{wrong_pid}" in at.session_state
 
 
-def test_open_answer_outage_can_retry_unchanged_and_counts_only_once(tmp_path, monkeypatch):
+def test_open_answer_outage_can_retry_unchanged_and_counts_only_once(tmp_path, monkeypatch, mock_ai_transport):
     lang = "agent_dev"
     topics = load_language(lang)
     topic_idx, problem_idx = next(

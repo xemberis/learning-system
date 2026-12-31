@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 
 class RunRequest(BaseModel):
@@ -38,6 +38,7 @@ class PendingSaveRequest(BaseModel):
     ai_feedback: str = ""
     grade: Optional[Dict[str, Any]] = None
     submitted_at: Optional[str] = None
+    recovery_id: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 class DraftSaveRequest(BaseModel):
@@ -116,7 +117,7 @@ class SelfCheckSubmitRequest(BaseModel):
 
 
 class DiagnosticSubmitRequest(BaseModel):
-    answers: Dict[str, int]
+    answers: Dict[str, StrictInt]
 
 
 class RecommendationEventRequest(BaseModel):

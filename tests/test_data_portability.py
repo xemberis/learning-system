@@ -1,11 +1,13 @@
 """Tests for JSON data portability (export/import roundtrip)."""
 import json
+from contextlib import closing
 
 import pytest
 
 from core.data_portability import (
-    FORMAT_NAME, _validate, export_all, export_json, import_all, import_json,
+    FORMAT_NAME, _validate, export_all, export_json, import_all, import_archive_once, import_json, read_archive,
 )
+from core.achievements import get_all_earned
 from core.progress import ProgressDAO
 
 
@@ -22,6 +24,76 @@ def _bare_payload(ps_rows=None, rs_rows=None):
     return {"format": FORMAT_NAME, "version": 1, "data": {
         "attempts": [], "learning_events": [], "rubric_scores": [],
         "problems_status": ps_rows or [], "review_state": rs_rows or [], "meta": []}}
+
+
+@pytest.mark.parametrize("incoming_clock", ["2026-03-31", "2026-04-01", "2026-04-02"])
+def test_migration_keeps_all_earned_badges_and_repeat_import_is_stable(tmp_path, incoming_clock):
+    with closing(ProgressDAO(str(tmp_path / "badges-src.db"))) as source, closing(
+            ProgressDAO(str(tmp_path / "badges-dst.db"))) as target:
+        key = "achievements_earned"
+        for dao, badges, clock in (
+            (source, "sql_first,first_solve", incoming_clock),
+            (target, '["first_solve", "streak_3"]', "2026-04-01"),
+        ):
+            with dao.conn:
+                dao.conn.execute("INSERT INTO meta(key,value,updated_ts) VALUES (?,?,?)",
+                                 (key, badges, clock))
+        archive = export_all(source)["data"]
+        assert import_archive_once(target, archive) is not None
+        assert {badge.id for badge in get_all_earned(target)} == {"first_solve", "sql_first", "streak_3"}
+        assert target.get_meta_ts(key) == max(incoming_clock, "2026-04-01")
+        merged = export_all(target)["data"]
+        assert import_archive_once(target, archive) is None
+        assert import_archive_once(target, merged) is not None
+        assert export_all(target)["data"] == merged
+        assert target.event_count("achievement_unlocked") == 0
+
+
+@pytest.mark.parametrize("invalid_grade, message", [
+    ({}, "缺少判定结果"),
+    ({"passed": None}, "缺少判定结果"),
+    ({"passed": []}, "的判定结果无效"),
+    ({"passed": {}}, "的判定结果无效"),
+    ({"passed": ""}, "的判定结果无效"),
+    ({"passed": "false"}, "的判定结果无效"),
+    ({"passed": 2}, "的判定结果无效"),
+])
+def test_import_rejects_an_attempt_without_a_valid_grade_in_preview_and_confirm(
+        tmp_path, monkeypatch, invalid_grade, message):
+    from fastapi.testclient import TestClient
+    from api.app import create_app
+
+    path = str(tmp_path / "import-check.db")
+    monkeypatch.setenv("LS_PROGRESS_DB", path)
+    monkeypatch.delenv("PUBLIC_DEPLOY", raising=False)
+    monkeypatch.delenv("RUNNER_SECURITY_MODE", raising=False)
+    first = {"lang": "python", "problem_id": "example", "code": "first",
+             "ts": "2026-04-01 00:00:00"}
+    archive = _bare_payload()
+    archive["data"]["attempts"] = [{**first, "passed": 0}, {**first, "code": "second", **invalid_grade}]
+
+    with closing(ProgressDAO(path)) as db, TestClient(create_app(), raise_server_exceptions=False) as client:
+        for step in ("preview", "confirm"):
+            response = client.post(f"/api/data/import/{step}", json={"content": json.dumps(archive)})
+            assert response.status_code == 400
+            assert response.json()["detail"] == f"第 2 条作答{message}，请检查备份文件。"
+        assert db.total_attempts() == 0
+        assert db.conn.execute("SELECT count(*) FROM import_receipts").fetchone()[0] == 0
+
+
+def test_import_accepts_legacy_grade_formats_without_changing_receipt_dedup(tmp_path):
+    with closing(ProgressDAO(str(tmp_path / "legacy-grade.db"))) as db:
+        archive = _bare_payload()
+        archive["data"]["attempts"] = [
+            {"lang": "python", "problem_id": "example", "code": f"sample {index}",
+             "passed": passed, "ts": "2026-04-01 00:00:00"}
+            for index, passed in enumerate([0, 1, False, True, "0", "1", 0.0, 1.0])
+        ]
+        data = read_archive(json.dumps(archive))
+        assert import_archive_once(db, data)["attempts"] == 8
+        assert import_archive_once(db, data) is None
+        stored = db.conn.execute("SELECT passed FROM attempts ORDER BY id").fetchall()
+        assert stored == [(0,), (1,)] * 4
 
 
 # ---------------------------------------------------------------- l1004-13 值域

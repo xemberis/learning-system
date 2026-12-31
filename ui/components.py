@@ -1,6 +1,19 @@
 import html
-from typing import NamedTuple
-import streamlit as st
+from typing import TYPE_CHECKING, NamedTuple
+
+
+# 网页接口只用课程常量和推荐文案。旧界面首次取属性时再由 Python 导入，
+# 沿用解释器的导入锁和缓存，并保留测试直接替换 components.st 的用法。
+if TYPE_CHECKING:
+    import streamlit as st
+else:
+    class _LazyStreamlit:
+        def __getattr__(self, name):
+            import streamlit
+            return getattr(streamlit, name)
+
+    st = _LazyStreamlit()
+
 
 # streamlit_ace 的 import 链实测 ~0.5s：惰性加载，把成本挪到第一次
 # 真正渲染编辑器时（语言页），首页/首屏不再替它付费。

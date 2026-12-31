@@ -14,15 +14,18 @@ setup_sql: |
   CREATE TABLE employees (id INTEGER, department TEXT NOT NULL, status TEXT NOT NULL);
   INSERT INTO employees VALUES
     (1,'eng','active'),(2,'eng','left'),(3,'eng','active'),
-    (4,'hr','active'),(5,'hr','active'),
-    (6,'sales','left'),(7,'sales','left'),(8,'sales','active');
+    (4,'hr','left'),(5,'hr','left'),
+    (6,'sales','left'),(7,'sales','left'),(8,'sales','active'),
+    (9,'ops','active'),(10,'support','left');
 expected_rows:
+  - ["hr", 100.0]
+  - ["support", 100.0]
   - ["sales", 66.7]
   - ["eng", 33.3]
-  - ["hr", 0.0]
+  - ["ops", 0.0]
 sql_decimal_columns: [1]
 sql_tie_columns: [1]
 hints:
   - "按 department 分组。CASE WHEN 可以将离职行记为 1，其他行记为 0。"
   - "分母使用组内全部员工。百分数计算时使用小数，避免整数除法。"
-  - "对百分数四舍五入，并在最外层写排序。"
+  - "百分数保留一位小数，并在最外层按数值排序。按字符串排序会把 100.0 排到 66.7 后面。"

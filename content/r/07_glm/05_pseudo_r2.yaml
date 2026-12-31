@@ -4,7 +4,8 @@ difficulty: 3
 tags: ["pseudo-r2"]
 judge_mode: run
 statement: |
-  GLM 没有标准 R²，用 McFadden 的近似：`1 - deviance / null.deviance`。
+  McFadden 伪 R² 定义为 1 − logLik(模型) / logLik(空模型)，两个模型使用相同响应、观测和似然口径。
+  本题每行是一个 0/1 Bernoulli 观测，饱和模型的对数似然为零，所以可用 `1 - deviance / null.deviance`。
   同上数据，输出该值（保留 2 位小数）。
 
   应约 0.18。它度量相对空模型的拟合改善。
@@ -21,4 +22,4 @@ expected_output: |
 hints:
   - "r2 <- 1 - fit$deviance / fit$null.deviance"
   - "cat(round(r2, 2), \"\\n\")"
-  - "null.deviance 来自仅含截距的模型"
+  - "这个偏差比值的等价写法限于本题的 Bernoulli 口径。null.deviance 对应同样观测的仅截距模型。"

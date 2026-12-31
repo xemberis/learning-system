@@ -10,7 +10,7 @@ export function ToastViewport({ items }: { items: ToastItem[] }) {
   if (items.length === 0) return null;
   return (
     <div
-      className="pointer-events-none fixed bottom-5 right-5 z-[60] flex max-w-sm flex-col gap-2"
+      className="pointer-events-none fixed bottom-4 left-4 right-4 z-[60] flex flex-col gap-2 sm:bottom-5 sm:left-auto sm:right-5 sm:max-w-sm"
       aria-live="polite"
     >
       {items.map((item) => {
@@ -24,19 +24,19 @@ export function ToastViewport({ items }: { items: ToastItem[] }) {
                 : Info;
         const colors =
           item.tone === 'success'
-            ? 'border-[#B8DCCB] bg-[#133B30]/95 text-white'
+            ? 'border-[#1E5646] bg-[#143D32] text-white'
             : item.tone === 'warning'
-              ? 'border-[#F0D7A2] bg-[#FFF8E8]/95 text-[#7A4D0B]'
+              ? 'border-[#E5C687] bg-[#FFFBF2] text-[#704A0B]'
               : item.tone === 'error'
-                ? 'border-[#F2C7CC] bg-[#FFF0F1]/95 text-[#9D2E3C]'
-                : 'border-[#122B24]/15 bg-white/95 text-[#152522]';
+                ? 'border-[#F2C7CC] bg-[#FFF5F5] text-[#9D2E3C]'
+                : 'border-[#102821]/14 bg-white text-[#13221F]';
         return (
           <div
             key={item.id}
-            className={`toast-in flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-semibold shadow-lg backdrop-blur-md ${colors}`}
+            className={`toast-in flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-xs font-semibold shadow-lg ${colors}`}
           >
             <Icon className="h-4 w-4 shrink-0" />
-            <span>{item.message}</span>
+            <span className="min-w-0 break-words">{item.message}</span>
           </div>
         );
       })}

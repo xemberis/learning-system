@@ -26,7 +26,13 @@ expected_output: |
 tests:
   - stdin: "7\n"
     expected_output: "True\n"
+  - stdin: "9\n"
+    expected_output: "False\n"
+  - stdin: "1\n"
+    expected_output: "False\n"
+  - stdin: "2\n"
+    expected_output: "True\n"
 hints:
-  - "for i in range(2, n): if n %% i == 0: return False"
+  - "循环检查 2 到 n-1。如果 n % i == 0，就返回 False"
   - "循环结束都没 return False，说明是质数 → return True"
   - "注意：1 不是质数；要单独处理 n < 2 的情况（starter 已替你写好）"

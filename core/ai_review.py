@@ -4,6 +4,8 @@ import os
 import re
 import subprocess
 import sys
+from threading import Lock
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
 from core.config import ai_disabled, get_llm_script_path
@@ -28,7 +30,7 @@ PROMPT_VERSIONS = {
     "code_review_strict": "v2.1",
     "code_review_beginner_pass": "v2.1",
     "code_review_beginner_fail": "v2.1",
-    "open_scoring": "v2.3",
+    "open_scoring": "v2.4",
     "follow_up": "v1.0",
     "lesson_qa": "v1.0",
 }
@@ -43,9 +45,8 @@ _QUALITY_CHAIN = (("gpt", None), ("flash", None))
 
 logger = logging.getLogger(__name__)
 
-# 反馈缓存：同一道题 + 相同代码重复提交时直接复用上次点评，
-# 避免学生「改一个字再跑一次」反复触发 LLM 调用（每次几秒到几十秒）。
-# 键两类：代码点评 (lang, pid, code_hash)、开放题评分 ("open", lang, pid, answer_hash)，
+# 反馈缓存：只有题目、作答、评分依据及运行结果都相同才复用。
+# 代码点评与开放题评分分别命名，业务入口在键中加入本次上下文摘要。
 # 共用同一只 OrderedDict ⇒ 也共用 64 条容量，两类会互相挤占。
 # 🔴 淘汰语义是 FIFO，不是注释曾写的「LRU 上限 64 条」（l922-10 实测、l923-05 订正本注释）：
 # OrderedDict 对已存在的键赋值不会 move_to_end ⇒ 复写同键只改值、不刷新顺位，
@@ -55,21 +56,38 @@ from collections import OrderedDict as _OrderedDict  # noqa: E402
 import hashlib as _hashlib  # noqa: E402
 _feedback_cache: "_OrderedDict" = _OrderedDict()
 _FEEDBACK_CACHE_MAX = 64
+_feedback_lock = Lock()
 
 
-def _cache_feedback(lang: str, pid: str, code: str, text: str) -> str:
+def _context_suffix(*values) -> tuple[str]:
+    """分字段编码，保留分隔符和被提示词截断的差别。键中不留作答或题面明文。"""
+    data = json.dumps(values, ensure_ascii=True, separators=(",", ":"))
+    return (_hashlib.sha256(data.encode("ascii")).hexdigest(),)
+
+
+def _store_feedback(key, value):
+    # 写入和淘汰一起完成，调用模型时不持锁。
+    with _feedback_lock:
+        _feedback_cache[key] = value
+        while len(_feedback_cache) > _FEEDBACK_CACHE_MAX:
+            _feedback_cache.popitem(last=False)
+
+
+def _feedback_key(lang, pid, code, context):
+    return (lang, pid, _hashlib.sha1(code.encode("utf-8", errors="replace")).hexdigest(), *context)
+
+
+def _cache_feedback(lang: str, pid: str, code: str, text: str, *, context=()) -> str:
     if not text or "暂时不可用" in text or not pid:
         return text  # 失败/无 pid 不入缓存，让学生稍后重试仍会真正调用
-    key = (lang, pid, _hashlib.sha1(code.encode("utf-8", errors="replace")).hexdigest())
-    _feedback_cache[key] = text
-    while len(_feedback_cache) > _FEEDBACK_CACHE_MAX:
-        _feedback_cache.popitem(last=False)
+    _store_feedback(_feedback_key(lang, pid, code, context), text)
     return text
 
 
-def _cached_feedback(lang: str, pid: str, code: str):
-    key = (lang, pid, _hashlib.sha1(code.encode("utf-8", errors="replace")).hexdigest())
-    return _feedback_cache.get(key)
+def _cached_feedback(lang: str, pid: str, code: str, *, context=()):
+    key = _feedback_key(lang, pid, code, context)
+    with _feedback_lock:
+        return _feedback_cache.get(key)
 
 
 def _open_key(lang: str, pid: str, answer: str) -> tuple:
@@ -93,20 +111,20 @@ def _copy_open_result(result: dict) -> dict:
     return copied
 
 
-def _cache_open_result(lang: str, pid: str, answer: str, result: dict) -> dict:
+def _cache_open_result(lang: str, pid: str, answer: str, result: dict, *, context=()) -> dict:
     # l930-13（l927-56 遗留收口）：返回值改交副本——缓存内部早已隔离，但旧形态把调用方
     # 那只活字典原样交回，拿着返回值就地改的人会误以为改到了缓存。副本语义与读侧一致。
-    if not result.get("llm_ok"):
+    if not pid or not result.get("llm_ok"):
         return _copy_open_result(result)  # 基础设施失败不入缓存（返回副本，同契约）
-    key = _open_key(lang, pid, answer)
-    _feedback_cache[key] = _copy_open_result(result)
-    while len(_feedback_cache) > _FEEDBACK_CACHE_MAX:
-        _feedback_cache.popitem(last=False)
+    key = _open_key(lang, pid, answer) + context
+    _store_feedback(key, _copy_open_result(result))
     return _copy_open_result(result)
 
 
-def _cached_open_result(lang: str, pid: str, answer: str):
-    cached = _feedback_cache.get(_open_key(lang, pid, answer))
+def _cached_open_result(lang: str, pid: str, answer: str, *, context=()):
+    key = _open_key(lang, pid, answer) + context
+    with _feedback_lock:
+        cached = _feedback_cache.get(key)
     if isinstance(cached, dict):
         return _copy_open_result(cached)   # 读侧也隔离：改返回值不串改缓存
     return cached
@@ -214,9 +232,10 @@ AI_OPEN_SYSTEM = (
     '"dimensions": [{"name": "维度名", "score": 0到100, "status": "hit 或 miss 或 uncertain", '
     '"evidence": "从学生回答中直接摘录的支撑原句（找不到写空串）", "comment": "一句话点评"}], '
     '"feedback": "中文总评，200-300字，基于可观察证据具体指出命中与欠缺，避免能力标签，保留学生选择权"}\n\n'
-    "passed=true 表示学生达到 rubric 的明确通过标准；rubric 未设通过标准时按主要要点评判。"
-    "passed=false 表示未达到。漏掉明确的必达项时，必须设 must_pass_failed=true 且 passed=false，即使其他维度得分高也不得判通过。"
+    "passed 是你依据 rubric 提交的评审建议。达到明确通过标准时设为 true，未达到时设为 false。"
+    "rubric 未设通过标准时按主要要点评判。漏掉明确的必达项时，必须设 must_pass_failed=true 且 passed=false，即使其他维度得分高也不得判通过。"
     "若学生表述处于边界或证据不足以定论，对应维度 status 设为 uncertain 且顶层 needs_review=true。\n"
+    "平台最终判定由系统根据分数和标记按现行规则得出。feedback 只写证据和改进建议，不在点评中宣告最终通过或未通过。\n"
     "dimensions 数组：把 rubric 里的每个评分要点拆成一个维度，先摘录学生原文证据再打分和点评。\n"
     "维度名尽量用规范词：正确性 / 完整性 / 清晰度 / 边界处理 / 代码风格 /"
     " 效率 / 安全性 / 分析深度 / 论证充分 / 格式规范。\n"
@@ -258,7 +277,11 @@ def _call_chain(prompt: str, system: str, chain):
 def review(lang: str, problem: dict, code: str, run_result: Any, passed: bool) -> str:
     title = problem.get("title", "")
     statement = problem.get("statement", "")
-    expected = problem.get("expected_output") or problem.get("expected_rows") or ""
+    expected = problem.get("expected_output")
+    if expected is None or expected == "":
+        expected = problem.get("expected_rows")
+    if expected is None:
+        expected = ""
     stdout = (getattr(run_result, "stdout", "") or "").strip()
     stderr = (getattr(run_result, "stderr", "") or "").strip()
     verdict = "已通过" if passed else "未通过"
@@ -277,14 +300,19 @@ def review(lang: str, problem: dict, code: str, run_result: Any, passed: bool) -
     )
 
     pid = problem.get("id") or ""
-    cached = _cached_feedback(lang, pid, code) if pid else None
+    system = _build_review_system_prompt(difficulty, passed, lang)
+    policy = "strict" if difficulty > 2 else ("beginner_pass" if passed else "beginner_fail")
+    context = _context_suffix(
+        str(title), str(statement), str(expected), difficulty, bool(passed), stdout, stderr,
+        system, PROMPT_VERSIONS.get("code_review_" + policy),
+    )
+    cached = _cached_feedback(lang, pid, code, context=context) if pid else None
     if cached:
         return cached
 
-    system = _build_review_system_prompt(difficulty, passed, lang)
     text, _model = _call_chain(prompt, system, _FAST_CHAIN)
     if text:
-        return _cache_feedback(lang, pid, code, _post_check(text, difficulty, passed))
+        return _cache_feedback(lang, pid, code, _post_check(text, difficulty, passed), context=context)
     return _offline_fallback(passed, stderr, lang)
 
 
@@ -537,29 +565,56 @@ def _extract_json(text: str) -> Optional[dict]:
     return None
 
 
+def _grade_flag(value) -> Optional[bool]:
+    if type(value) is bool:
+        return value
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        return {"true": True, "false": False}.get(value.strip().lower())
+    return None
+
+
+def _grade_score(value) -> Optional[int]:
+    if type(value) not in (int, float, str):
+        return None
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    if not number.is_finite():
+        return None
+    return int(max(0, min(100, number)))
+
+
+def _incomplete_grade() -> dict:
+    return {"passed": False, "score": None, "llm_ok": False,
+            "feedback": "评分结果不完整，本次未记分。请保留作答并稍后重试。"}
+
+
 def grade_open_answer(lang: str, problem: dict, answer: str) -> dict:
     """开放题 AI 评分。返回 {passed, score, feedback, llm_ok}。绝不抛异常。"""
     try:
         pid = problem.get("id") or ""
-        # 开放题缓存完整结果字典（passed/score/dimensions 都要一致）
-        cached = _cached_open_result(lang, pid, answer) if pid else None
+        stmt, rubric, ref = (problem.get(k) for k in ("statement", "rubric", "reference_answer"))
+        version = PROMPT_VERSIONS.get("open_scoring")
+        system = AI_OPEN_SYSTEM
+        context = _context_suffix(str(stmt or ""), str(rubric or ""), str(ref or ""), system, version)
+        cached = _cached_open_result(lang, pid, answer, context=context) if pid else None
         if cached is not None:
             return dict(cached)
         parts = []
-        stmt = problem.get("statement")
         if stmt:
             parts.append(f"题目：{_trim(str(stmt), 1500)}")
-        rubric = problem.get("rubric")
         if rubric:
             parts.append(f"评分标准（rubric）：\n{_trim(str(rubric), 1500)}")
-        ref = problem.get("reference_answer")
         if ref:
             parts.append(f"参考答案：\n{_trim(str(ref), 1500)}")
         parts.append(f"学生回答：\n{_trim(str(answer))}")
         prompt = "\n\n".join(parts)
 
         # 开放题评分 = 质量档（deepseek-v4-pro 优先，保证判定质量）
-        text, responding_model = _call_chain(prompt, AI_OPEN_SYSTEM, _QUALITY_CHAIN)
+        text, responding_model = _call_chain(prompt, system, _QUALITY_CHAIN)
         if not text:
             return {
                 "passed": False, "score": None,
@@ -569,33 +624,32 @@ def grade_open_answer(lang: str, problem: dict, answer: str) -> dict:
 
         parsed = _extract_json(text)
         if parsed is not None:
-            raw_passed = parsed.get("passed")
-            if isinstance(raw_passed, str):
-                passed = raw_passed.strip().lower() == "true"
-            else:
-                passed = bool(raw_passed)
-            score = parsed.get("score")
-            if score is not None:
-                try:
-                    score = int(float(score))
-                    score = max(0, min(100, score))
-                except (TypeError, ValueError):
-                    score = None
+            passed = _grade_flag(parsed.get("passed"))
+            must_pass_failed = _grade_flag(parsed.get("must_pass_failed", False))
+            needs_review = _grade_flag(parsed.get("needs_review", False))
+            if passed is None or must_pass_failed is None or needs_review is None:
+                return _incomplete_grade()
+            score = _grade_score(parsed.get("score"))
             feedback = str(parsed.get("feedback", "")).strip() or "（AI 未给出点评文本）"
             if _patronizing_hits(feedback):
                 feedback += _NEUTRAL_FRAMING_TAIL
-            must_pass_failed = bool(parsed.get("must_pass_failed"))
-            needs_review = bool(parsed.get("needs_review"))
+            uncertain_dimensions = 0
             dimensions = parsed.get("dimensions") or []
             if isinstance(dimensions, list):
                 from core.rubric_dims import canonical_dimension
                 out_dims = []
                 for d in dimensions:
-                    if not isinstance(d, dict) or not d.get("name"):
+                    if not isinstance(d, dict):
                         continue
-                    name = str(d.get("name", ""))
+                    raw_status = str(d.get("status", "")).strip().lower()
+                    if raw_status == "uncertain":
+                        needs_review = True
+                        uncertain_dimensions += 1
+                    name = d["name"].strip() if isinstance(d.get("name"), str) else ""
+                    dim_score = _grade_score(d.get("score"))
+                    if not name or dim_score is None:
+                        continue
                     dim_id, _canon = canonical_dimension(name)
-                    dim_score = max(0, min(100, int(float(d.get("score", 0)))))
                     entry = {
                         "name": name,
                         "dimension_id": dim_id,
@@ -603,11 +657,8 @@ def grade_open_answer(lang: str, problem: dict, answer: str) -> dict:
                         "comment": str(d.get("comment", "")),
                     }
                     if "status" in d:
-                        raw_status = str(d.get("status", "")).strip().lower()
                         if raw_status not in ("hit", "miss", "uncertain"):
                             raw_status = "hit" if dim_score >= 60 else "miss"
-                        if raw_status == "uncertain":
-                            needs_review = True
                         entry["status"] = raw_status
                     if "evidence" in d:
                         entry["evidence"] = str(d.get("evidence", "") or "").strip()
@@ -615,26 +666,34 @@ def grade_open_answer(lang: str, problem: dict, answer: str) -> dict:
                 dimensions = out_dims
             else:
                 dimensions = []
-            uncertain_dimensions = sum(1 for d in dimensions if d.get("status") == "uncertain")
+            reported_passed = passed
+            verdict_reason = None
             if score is not None and passed and score < 40:
                 passed = False
+                verdict_reason = f"总分 {score} 分，低于 40 分。"
             if must_pass_failed:
                 passed = False
+                verdict_reason = "有明确必达项未满足。"
             if score is not None and not passed and score >= 80 and not must_pass_failed and not needs_review:
                 passed = True
+                verdict_reason = f"总分 {score} 分，达到自动通过线（80 分），且没有必达项失败或待复核标记。"
             return _cache_open_result(lang, pid, answer, {
                 "passed": passed, "score": score, "feedback": feedback,
+                "reported_passed": reported_passed,
+                "verdict_reason": verdict_reason if reported_passed != passed else None,
                 "dimensions": dimensions, "llm_ok": True,
-                "prompt_version": PROMPT_VERSIONS.get("open_scoring"),
+                "prompt_version": version,
                 "model": responding_model,
                 "must_pass_failed": must_pass_failed,
                 "needs_review": needs_review,
                 "uncertain_dimensions": uncertain_dimensions,
-            })
+            }, context=context)
 
         # 解析失败兜底：把整段当 feedback，passed 用保守启发式
         # （含「通过」但同时含任一否定词时判失败——如「没有通过测试」「不合格」）
         raw = text.strip()
+        if not raw or raw.startswith(("{", "[", "```")) or raw in ("true", "false", "null"):
+            return _incomplete_grade()
         _NEG = ("未通过", "不通过", "没通过", "没有通过", "不合格", "未达标", "未达到", "不予通过")
         passed = ("通过" in raw) and not any(neg in raw for neg in _NEG)
         return {"passed": passed, "score": None, "feedback": raw, "llm_ok": True}

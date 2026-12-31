@@ -18,4 +18,6 @@ expected_output: |
 hints:
   - "tt <- t.test(a, b, var.equal=TRUE)"
   - "tval <- round(tt$statistic, 2); df <- tt$parameter"
-  - "cat(sprintf(\"t(%d) = %.2f, p < .001\\n\", df, tval))"
+  - |
+    p_text <- if (tt$p.value < .001) "p < .001" else paste("p =", sub("^0", "", sprintf("%.3f", tt$p.value)))
+    cat(sprintf("t(%d) = %.2f, %s\n", df, tval, p_text))

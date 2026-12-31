@@ -231,6 +231,12 @@ def inspect_payload(payload: dict, con: sqlite3.Connection,
             if bad:
                 rep["illegal"].append({"table": table, "status_illegal_will_silently_vanish": dict(bad)})
         if table == "review_state":
+            from core.review_interval import valid_review_numbers
+            invalid_numbers = sum(not valid_review_numbers(
+                row.get("interval_days", 3), row.get("ease", 2.0), row.get("review_streak", 0)
+            ) for row in rows)
+            if invalid_numbers:
+                rep["illegal"].append({"table": table, "invalid_review_numbers": invalid_numbers})
             invalid_dates = sum(not _valid_due_date(r.get("next_due_date")) for r in rows)
             if invalid_dates:
                 rep["illegal"].append({"table": table, "invalid_due_date": invalid_dates})
@@ -312,11 +318,10 @@ def inspect_payload(payload: dict, con: sqlite3.Connection,
 
 
 def _prod_skips(table: str, row: dict) -> bool:
-    """镜像 `core/data_portability.import_all` 的跳过条件，别让体检报告说假话。
-
-    生产侧只有这一处丢行：`meta` 表的 `if not r.get("key"): continue`。
-    其余键控表即使 lang/problem_id 为空也照样写——那是**真会写**，本函数不能替它"修正"。
-    """
+    """与导入共用复习行校验，保留其他业务键原有处理。"""
+    if table == "review_state":
+        from core.data_portability import valid_review_row
+        return not valid_review_row(row)
     return table == "meta" and not row.get("key")
 
 

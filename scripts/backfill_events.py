@@ -16,14 +16,15 @@ sys.path.insert(0, str(ROOT))
 def _utc_to_local_date(ts: str):
     """attempts.ts 是 UTC，事件表的 local_date 是本地日期——直接取前 10 位会把
     本地凌晨的提交永久归到前一天（时区错位）。"""
-    if not ts:
+    from datetime import timezone
+    from core.record_time import utc_key
+    stamp = utc_key(ts)
+    if stamp is None:
         return None
     try:
-        from datetime import datetime, timezone
-        dt = datetime.strptime(ts.split('.')[0], "%Y-%m-%d %H:%M:%S")
-        dt = dt.replace(tzinfo=timezone.utc)
-        return dt.astimezone().date().isoformat()
-    except (ValueError, TypeError):
+        # Discard only the fractional second, after parsing the entire offset.
+        return stamp[0].replace(tzinfo=timezone.utc).astimezone().date().isoformat()
+    except (ValueError, OverflowError, OSError):
         return None
 
 
@@ -39,11 +40,11 @@ def backfill(apply: bool = False, json_output: bool = False, db_path=None):
     # 零参 lambda，多传一个位置参就 TypeError）；pytest 态下无参构造已由 A5① 闸拦住。
     dao = ProgressDAO(db_path) if db_path else ProgressDAO()
     try:
+        from core.transfer_links import _positive_id
+        import hashlib
+        # Keep the read and the ensuing inserts together even for two simultaneous runs.
+        dao.conn.execute("BEGIN IMMEDIATE" if apply else "BEGIN")
         existing = dao.event_count()
-
-        rows = dao.conn.execute(
-            "SELECT id, lang, problem_id, passed, ts FROM attempts ORDER BY id"
-        ).fetchall()
 
         # 去重键（l927-13 修 §D 缺陷）——分层两套键，缺一个都不对：
         #   ① 精确键：payload 带 attempt_id 的行 → (event_type, lang, problem_id, attempt_id)。
@@ -56,47 +57,72 @@ def backfill(apply: bool = False, json_output: bool = False, db_path=None):
         # 按 ② 给老行配额度而不是直接按日期判重，是为了既不重复计数也不丢记录：
         # 老行覆盖不到的第 N 次提交照样补插，且补插的行带 attempt_id，下次走精确键。
         exact_keys = set()
+        open_scored = set()
+        fingerprints = {}
         legacy_quota = Counter()
-        legacy_rows = 0
-        if existing > 0:
-            bf = dao.conn.execute(
-                "SELECT event_type, lang, problem_id, payload_json, local_date FROM learning_events "
-                "WHERE event_type IN ('attempt_submitted', 'problem_passed', 'problem_failed')"
-            ).fetchall()
-            for event_type, lang, pid, payload, local_date in bf:
-                aid = None
-                if payload:
-                    try:
-                        aid = _json.loads(payload).get("attempt_id")
-                    except (ValueError, TypeError):
-                        aid = None
+        legacy_rows = invalid_ids = 0
+        bf = dao.conn.execute(
+            "SELECT event_type, lang, problem_id, payload_json, local_date FROM learning_events "
+            "WHERE event_type IN ('attempt_submitted', 'problem_passed', 'problem_failed', 'ai_open_scored')"
+        )
+        for event_type, lang, pid, payload, local_date in bf:
+            try:
+                data = _json.loads(payload) if payload else {}
+            except (ValueError, TypeError, RecursionError):
+                data = {}
+            raw = data.get("attempt_id") if isinstance(data, dict) else None
+            aid = _positive_id(raw)
+            if raw is not None and aid is None:
+                # A malformed explicit link is not evidence for any other attempt.
+                invalid_ids += 1
+                continue
+            if event_type == "ai_open_scored":
                 if aid is not None:
-                    exact_keys.add((event_type, lang, pid, aid))
-                else:
-                    # payload_json 为 NULL 或 payload 里没有 attempt_id —— 都是老行形态
-                    legacy_quota[(event_type, lang, pid, local_date)] += 1
-                    legacy_rows += 1
+                    open_scored.add((lang, pid, aid))
+                continue
+            if aid is None:
+                legacy_quota[(event_type, lang, pid, local_date)] += 1
+                legacy_rows += 1
+                continue
+            exact_keys.add((event_type, lang, pid, aid))
+            digest = data.get("code_hash")
+            if isinstance(digest, str) and len(digest) == 16:
+                fingerprints.setdefault((lang, pid, local_date), {}).setdefault(digest, set()).add(event_type)
 
         to_insert = []
-        duplicate_skipped = 0
-        for row in rows:
-            _id, lang, pid, passed, ts = row
+        duplicate_skipped = attempts_seen = invalid_timestamps = graded = 0
+        rows = dao.conn.execute(
+            "SELECT id, lang, problem_id, passed, ts, code FROM attempts ORDER BY id"
+        )
+        for _id, lang, pid, passed, ts, code in rows:
+            attempts_seen += 1
             local_date = _utc_to_local_date(ts)
             if not local_date:
+                invalid_timestamps += 1
+                continue
+            if (lang, pid, _id) in open_scored:
+                graded += 1
                 continue
 
+            # Judge suppresses repeats only within the same day/type/code. Preserve all
+            # attempts in older archives where we have no evidence of that policy.
+            signatures = fingerprints.get((lang, pid, local_date))
+            digest = hashlib.sha256(code.encode("utf-8")).hexdigest()[:16] if signatures and isinstance(code, str) else None
+            seen = signatures.get(digest) if signatures else None
+            proof = {"code_hash": digest} if seen is not None else {}
             event_type = "problem_passed" if passed else "problem_failed"
             candidates = (
                 ("attempt_submitted",
-                 _json.dumps({"passed": bool(passed), "attempt_id": _id}, ensure_ascii=False)),
-                (event_type, _json.dumps({"attempt_id": _id}, ensure_ascii=False)),
+                 _json.dumps({"passed": bool(passed), "attempt_id": _id, **proof}, ensure_ascii=False)),
+                (event_type, _json.dumps({"attempt_id": _id, **proof}, ensure_ascii=False)),
             )
 
             for cand_type, payload in candidates:
-                # ① 精确键命中 ⇒ 这笔 attempt 已经回填过
-                if (cand_type, lang, pid, _id) in exact_keys:
+                if (cand_type, lang, pid, _id) in exact_keys or (seen is not None and cand_type in seen):
                     duplicate_skipped += 1
                     continue
+                if seen is not None:
+                    seen.add(cand_type)
                 # ② 老行额度命中 ⇒ 已有一行代表它（消费额度，保住多次提交各占一行）
                 quota_key = (cand_type, lang, pid, local_date)
                 if legacy_quota[quota_key] > 0:
@@ -120,7 +146,10 @@ def backfill(apply: bool = False, json_output: bool = False, db_path=None):
 
         summary = {
             "mode": "apply" if apply else "dry_run",
-            "attempts_seen": len(rows),
+            "attempts_seen": attempts_seen,
+            "invalid_timestamps": invalid_timestamps,
+            "invalid_event_ids": invalid_ids,
+            "open_scored_skipped": graded,
             "events_before": existing,
             # duplicate_skipped 改为"实际跳过的候选笔数"（旧口径是去重索引大小，
             # 恰好让 §D 那次事故自报 0、掩盖了"一笔都没判出来"的事实）
@@ -135,7 +164,10 @@ def backfill(apply: bool = False, json_output: bool = False, db_path=None):
         if json_output:
             print(_json.dumps(summary, indent=2))
         else:
-            print(f"Found {len(rows)} historical attempts")
+            print(f"Found {attempts_seen} historical attempts")
+            if invalid_timestamps or invalid_ids or graded:
+                print(f"Invalid timestamps: {invalid_timestamps}, invalid event IDs: {invalid_ids}, "
+                      f"open-ended grades skipped: {graded}")
             print(f"Events to insert: {len(to_insert)} (skipping {duplicate_skipped} duplicates)")
             if legacy_rows:
                 print(f"Matched against {legacy_rows} legacy events without attempt_id")

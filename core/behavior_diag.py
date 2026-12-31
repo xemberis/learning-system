@@ -23,30 +23,68 @@ DIAG_STATES = (
 )
 
 
-def extract_behavior_signals(dao: ProgressDAO, *, days: Optional[int] = 30) -> Dict:
-    """Load structured behavioral events grouped by (lang, problem_id)."""
-    events = dao.events_by_type(
-        ("attempt_telemetry", "self_check_assessed", "problem_skipped", "feedback_verified"),
-        days=days,
-    )
-    telemetry_by_problem: Dict[Tuple[str, str], List[Dict]] = defaultdict(list)
-    skips_by_problem: Dict[Tuple[str, str], List[Dict]] = defaultdict(list)
-    feedback_events: List[Dict] = []
+def extract_behavior_signals(
+    dao: ProgressDAO, *, days: Optional[int] = 30, problem_key=None, ratings_only=False,
+) -> Dict:
+    """Return one observation per saved attempt, newest submission first."""
+    from datetime import datetime
+    from core.attempt_observations import assessed_attempt
+    from core.progress import _local_time_window
+    from core.record_time import utc_sort_key
 
-    for ev in events:
-        etype = ev["event_type"]
-        key = (ev.get("lang") or "", ev.get("problem_id") or "")
-        if etype in ("attempt_telemetry", "self_check_assessed"):
-            telemetry_by_problem[key].append(ev)
-        elif etype == "problem_skipped":
-            skips_by_problem[key].append(ev)
-        elif etype == "feedback_verified":
-            feedback_events.append(ev)
+    window = _local_time_window(days) if days is not None else "record_utc(ts) IS NOT NULL"
+    where = " AND lang=? AND problem_id=?" if problem_key else ""
+    attempts = dao.conn.execute(
+        "SELECT id, lang, problem_id, passed, record_utc(ts) AS stamp FROM attempts "
+        f"WHERE problem_id NOT GLOB 'AI_VARIANT::*' AND {window}{where} "
+        "ORDER BY stamp DESC, id DESC", problem_key or (),
+    ).fetchall()
+    owners = {n: (lang, pid) for n, lang, pid, _, _ in attempts}
+    telemetry = defaultdict(list)
+    skips = defaultdict(list)
+    feedback = []
+    latest, legacy = {}, {}
+    kinds = ["attempt_telemetry", "self_check_assessed"]
+    if not ratings_only:
+        kinds.extend(["problem_skipped", "feedback_verified"])
+    lang, pid = problem_key or (None, None)
+    for ev in dao.iter_events_by_type(kinds, days=days, lang=lang, problem_id=pid):
+        key = (ev["lang"] or "", ev["problem_id"] or "")
+        kind = ev["event_type"]
+        if kind == "problem_skipped":
+            skips[key].append(ev)
+        elif kind == "feedback_verified":
+            feedback.append(ev)
+        else:
+            payload = ev["payload"]
+            n = payload.get("attempt_id")
+            if type(n) is int and owners.get(n) == key:
+                latest.setdefault((n, kind), ev)
+            elif "attempt_id" not in payload and type(payload.get("passed")) is bool:
+                legacy.setdefault(key, ev)
 
+    for n, lang, pid, passed, stamp in attempts:
+        key = (lang, pid)
+        event = latest.get((n, "self_check_assessed")) or latest.get((n, "attempt_telemetry"))
+        if event is None and not telemetry[key] and key in legacy:
+            # Pre-ID clients used whole seconds. A synchronous notification
+            # can fall in the saved second or cross the next clock tick.
+            prev = legacy[key]
+            clock = utc_sort_key(prev["created_at"])
+            if clock and prev["payload"]["passed"] == bool(passed):
+                delta = datetime.fromisoformat(clock[:19]) - datetime.fromisoformat(stamp[:19])
+                if delta.total_seconds() in (0, 1):
+                    event = prev
+        # Keep a blank observation when telemetry failed. Otherwise the prior
+        # attempt's duration and uncertainty would look like current evidence.
+        payload = (event or {}).get("payload", {})
+        telemetry[key].append({**(event or {}), "payload": {
+            **assessed_attempt(passed, payload), "attempt_id": n,
+        }})
     return {
-        "telemetry_by_problem": dict(telemetry_by_problem),
-        "skips_by_problem": dict(skips_by_problem),
-        "feedback_events": feedback_events,
+        "telemetry_by_problem": dict(telemetry),
+        "skips_by_problem": dict(skips),
+        "feedback_events": feedback,
     }
 
 
@@ -136,41 +174,45 @@ def diagnose_problem_state(
     }
 
 
-def overconfident_problem_keys(dao: ProgressDAO, *, days: int = 30) -> set[Tuple[str, str]]:
-    """Problems whose most recent rated attempt was high-confidence yet failed/uncertain."""
-    signals = extract_behavior_signals(dao, days=days)
-    flagged: set[Tuple[str, str]] = set()
-    for key, evs in signals["telemetry_by_problem"].items():
-        for ev in evs:
-            p = ev["payload"]
-            conf = normalize_confidence(p.get("confidence"))
-            if conf == "unknown":
+def _overconfident(telemetry):
+    """Use the last rated submission for confidence, not the last packet."""
+    flagged = set()
+    for key, events in telemetry.items():
+        for event in events:
+            payload = event["payload"]
+            if payload["confidence"] == "unknown":
                 continue
-            cal = p.get("calibration") or calibration_outcome(
-                conf, bool(p.get("passed")), has_uncertain=bool(p.get("uncertain_count"))
-            )
-            if cal == "overconfident":
+            if payload["calibration"] == "overconfident":
                 flagged.add(key)
             break
     return flagged
 
 
-def rote_risk_topics(dao: ProgressDAO, *, days: int = 30) -> set[Tuple[str, str]]:
-    """(lang, topic_slug) pairs where a fast repeat pass suggests offering an unseen sibling."""
-    signals = extract_behavior_signals(dao, days=days)
-    topics: set[Tuple[str, str]] = set()
-    for (lang, pid), evs in signals["telemetry_by_problem"].items():
-        if not evs:
+def _fast_topics(dao, telemetry):
+    topics = set()
+    for (lang, pid), events in telemetry.items():
+        current = events[0]["payload"]
+        duration = current["duration_sec"]
+        if not current["passed"] or type(duration) is not int or duration > 20:
             continue
-        p = evs[0]["payload"]
-        dur = p.get("duration_sec")
-        if p.get("passed") and isinstance(dur, (int, float)) and dur <= 20:
-            cnt = dao.attempt_count(lang, pid)
-            if cnt >= 2 and "/" in pid:
-                parts = pid.split("/")
-                if len(parts) >= 2:
-                    topics.add((lang, parts[1]))
+        if "/" in pid and (len(events) >= 2 or dao.attempt_count(lang, pid) >= 2):
+            topics.add((lang, pid.split("/")[1]))
     return topics
+
+
+def recommendation_signals(dao: ProgressDAO, *, days: int = 30):
+    rows = extract_behavior_signals(dao, days=days, ratings_only=True)["telemetry_by_problem"]
+    return _overconfident(rows), _fast_topics(dao, rows)
+
+
+def overconfident_problem_keys(dao: ProgressDAO, *, days: int = 30) -> set[Tuple[str, str]]:
+    rows = extract_behavior_signals(dao, days=days, ratings_only=True)["telemetry_by_problem"]
+    return _overconfident(rows)
+
+
+def rote_risk_topics(dao: ProgressDAO, *, days: int = 30) -> set[Tuple[str, str]]:
+    rows = extract_behavior_signals(dao, days=days, ratings_only=True)["telemetry_by_problem"]
+    return _fast_topics(dao, rows)
 
 
 def problem_diagnostic_badges(
@@ -181,9 +223,12 @@ def problem_diagnostic_badges(
     keys = list(dict.fromkeys(problem_keys))
     if not keys:
         return {}
-    misses = dao.consecutive_failures_map(keys)
-    overconf = overconfident_problem_keys(dao, days=60)
-    signals = extract_behavior_signals(dao, days=60)
+    # A raw streak can exist in an old log even after a separate status update.
+    # The review badge is reserved for currently wrong exercises.
+    misses = {(row["lang"], row["problem_id"]): row["misses"]
+              for row in dao.repeated_mistakes(keys)}
+    signals = extract_behavior_signals(dao, days=60, ratings_only=True)
+    overconf = _overconfident(signals["telemetry_by_problem"])
     badges: Dict[Tuple[str, str], List[Dict]] = {}
     for key in keys:
         tags: List[Dict] = []
@@ -201,62 +246,93 @@ def problem_diagnostic_badges(
 
 
 def evaluate_strategy_replay(dao: ProgressDAO, *, min_samples: int = 10) -> Dict:
-    """Read-only historical replay: diagnosis coverage + naive vs. behavior-enhanced baseline."""
+    """Separate present-day diagnosis from evidence available before each switch."""
+    from collections import Counter
+    from core.attempt_observations import assessed_attempt, linked_events
+
     rows = dao.conn.execute(
-        "SELECT lang, problem_id, passed, ts FROM attempts "
-        "WHERE problem_id NOT GLOB 'AI_VARIANT::*' ORDER BY julianday(ts) ASC, id ASC"
+        "SELECT id, lang, problem_id, passed, record_utc(ts) AS stamp FROM attempts "
+        "WHERE problem_id NOT GLOB 'AI_VARIANT::*' ORDER BY stamp ASC, id ASC"
     ).fetchall()
-    signals = extract_behavior_signals(dao, days=None)
-    by_problem: Dict[Tuple[str, str], List[Dict]] = defaultdict(list)
-    for lang, pid, passed, ts in rows:
-        by_problem[(lang, pid)].append({"passed": bool(passed), "ts": ts})
-
-    all_keys = set(by_problem) | set(signals["skips_by_problem"])
-    determined = 0
-    insufficient = 0
-    state_counts: Dict[str, int] = defaultdict(int)
-    for key in all_keys:
-        hist = list(reversed(by_problem.get(key, [])))
-        diag = diagnose_problem_state(
-            hist,
-            signals["telemetry_by_problem"].get(key, []),
-            signals["skips_by_problem"].get(key, []),
-        )
-        st = diag["state"]
-        state_counts[st] += 1
-        if st == "insufficient_evidence":
-            insufficient += 1
-        else:
-            determined += 1
-
-    total_eval = determined + insufficient
-    coverage_rate = round(determined / total_eval, 3) if total_eval else None
-
-    # Replay next-item pass rate within same topic: baseline (last pass vs fail) vs behavior-flagged
-    overconf_keys = overconfident_problem_keys(dao, days=3650)
-    by_topic: Dict[Tuple[str, str], List[Tuple[str, bool]]] = defaultdict(list)
-    for lang, pid, passed, _ts in rows:
+    valid = [row for row in rows if row[4] is not None]
+    owners = {number: (lang, pid) for number, lang, pid, _, _ in valid}
+    topics = defaultdict(list)
+    for number, lang, pid, ok, stamp in valid:
         parts = pid.split("/")
         if len(parts) >= 2:
-            by_topic[(lang, parts[1])].append((pid, bool(passed)))
+            topics[lang, parts[1]].append((number, pid, bool(ok), stamp))
 
-    baseline_after_pass = [0, 0]   # [passed_next, total_next]
-    baseline_after_fail = [0, 0]
-    behavior_flagged_next = [0, 0]
-    for (lang, _slug), seq in by_topic.items():
-        for i in range(len(seq) - 1):
-            pid_curr, ok_curr = seq[i]
-            pid_next, ok_next = seq[i + 1]
-            if pid_next == pid_curr:
-                continue  # only evaluate transitions to a different problem in the same topic
-            bucket = baseline_after_pass if ok_curr else baseline_after_fail
-            bucket[1] += 1
-            bucket[0] += int(ok_next)
-            if (lang, pid_curr) in overconf_keys:
-                behavior_flagged_next[1] += 1
-                behavior_flagged_next[0] += int(ok_next)
+    # A tied group has no defensible first/last record after cross-device import.
+    # Omit transitions touching it rather than inventing an order or bridging it.
+    intervals = {}
+    ambiguous = 0
+    for seq in topics.values():
+        times = Counter(item[3] for item in seq)
+        for source, target in zip(seq, seq[1:]):
+            number, pid, passed, start = source
+            _, other, next_passed, end = target
+            if pid == other:
+                continue
+            if times[start] > 1 or times[end] > 1:
+                ambiguous += 1
+                continue
+            intervals[number] = (start, end, passed, next_passed)
 
-    total_transitions = baseline_after_pass[1] + baseline_after_fail[1]
+    latest, before_switch = {}, {}
+    for number, kind, stamp, event in linked_events(dao, owners):
+        if stamp is None:
+            continue
+        latest.setdefault((number, kind), event)
+        if number in intervals:
+            start, end, _, _ = intervals[number]
+            # SQLite CURRENT_TIMESTAMP in older telemetry has whole seconds.
+            if (stamp >= start or stamp == start[:19] + ".0") and stamp < end:
+                before_switch.setdefault((number, kind), event)
+
+    def observation(events, number, passed):
+        payload = (events.get((number, "self_check_assessed"))
+                   or events.get((number, "attempt_telemetry")) or {})
+        return assessed_attempt(passed, payload)
+
+    # Coverage describes the latest state, not a historical predictor.
+    history = defaultdict(list)
+    for number, lang, pid, passed, _ in valid:
+        history[lang, pid].append(observation(latest, number, passed))
+    skipped = set(dao.conn.execute(
+        "SELECT DISTINCT lang, problem_id FROM learning_events WHERE event_type='problem_skipped' "
+        "AND lang IS NOT NULL AND problem_id NOT GLOB 'AI_VARIANT::*'"
+    ))
+    state_counts = Counter()
+    for key in set(history) | skipped:
+        past = history[key][::-1]
+        state_counts[diagnose_problem_state(past, past)["state"]] += 1
+    total_eval = sum(state_counts.values())
+    insufficient = state_counts["insufficient_evidence"]
+    determined = total_eval - insufficient
+    coverage_rate = round(determined / total_eval, 3) if total_eval else None
+
+    baseline_after_pass, baseline_after_fail, behavior_flagged_next = [0, 0], [0, 0], [0, 0]
+    rated = 0
+    for number, (_, _, passed, next_passed) in intervals.items():
+        bucket = baseline_after_pass if passed else baseline_after_fail
+        bucket[0] += int(next_passed)
+        bucket[1] += 1
+        source = observation(before_switch, number, passed)
+        if source["confidence"] != "unknown":
+            rated += 1
+        if source["calibration"] == "overconfident":
+            behavior_flagged_next[0] += int(next_passed)
+            behavior_flagged_next[1] += 1
+
+    total_transitions = len(intervals)
+    note = (f"同专题跨题 {total_transitions} 次，其中 {rated} 次在换题前有把握度记录，"
+            f"高把握但未通过或含不确定项的有 {behavior_flagged_next[1]} 次。")
+    if behavior_flagged_next[1] < min_samples:
+        note += f"该组不足 {min_samples} 次，暂不据此比较策略。"
+    else:
+        note += "历史结果仅供观察，不能据此推断策略效果。"
+    if ambiguous or len(rows) != len(valid):
+        note += f"另有 {len(rows)-len(valid)} 条时间无效，{ambiguous} 次换题先后不明，未计入回放。"
     return {
         "total_evaluated": total_eval,
         "determined_count": determined,
@@ -264,6 +340,10 @@ def evaluate_strategy_replay(dao: ProgressDAO, *, min_samples: int = 10) -> Dict
         "coverage_rate": coverage_rate,
         "state_counts": dict(state_counts),
         "transitions_total": total_transitions,
+        "rated_transitions": rated,
+        "invalid_clock_count": len(rows)-len(valid),
+        "ambiguous_transitions": ambiguous,
+        "flagged_sample_sufficient": behavior_flagged_next[1] >= min_samples,
         "sample_sufficient": total_transitions >= min_samples,
         "min_samples": min_samples,
         "baseline_after_pass": {
@@ -281,9 +361,5 @@ def evaluate_strategy_replay(dao: ProgressDAO, *, min_samples: int = 10) -> Dict
             "total": behavior_flagged_next[1],
             "rate": round(behavior_flagged_next[0] / behavior_flagged_next[1], 3) if behavior_flagged_next[1] else None,
         },
-        "honesty_note": (
-            f"当前跨题迁移样本仅 {total_transitions} 次（不足 {min_samples} 次），区间仍宽，尚不足以对策略优劣下结论。"
-            if total_transitions < min_samples
-            else "基于本机同专题跨题历史回放，供观察基线与行为信号的区分度。"
-        ),
+        "honesty_note": note,
     }

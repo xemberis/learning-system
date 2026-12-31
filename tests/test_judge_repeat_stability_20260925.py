@@ -20,13 +20,11 @@
 
 1. autouse 夹具把 `LS_PROGRESS_DB` 指到 `tmp_path` 下的沙盒库；
 2. 所有显式 `dao` 一律 `ProgressDAO(str(tmp_path / "...db"))`；
-3. autouse **生产库字节守卫**：每条用例前后各读一次 `data/progress.db` 的 (size, sha8, wal_size)，
-   不一致直接红并打印两次读数——这条与"有没有别的写手"无关，它咬的是本班自己。
+3. 用临时默认库哨兵拦截意外连接，逐用例比较其字节指纹及 SQLite 侧车。
 
 复跑：
     cd /d/code/learning-system && PYTHONIOENCODING=utf-8 python -m pytest tests/test_judge_repeat_stability_20260925.py -q -rs
 """
-import hashlib
 import os
 import random
 import subprocess
@@ -36,7 +34,6 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
-PROD_DB = REPO / "data" / "progress.db"
 
 sys.path.insert(0, str(REPO))
 
@@ -46,25 +43,7 @@ from core.judge import judge  # noqa: E402
 from core.progress import ProgressDAO  # noqa: E402
 
 
-def _db_fingerprint(path: Path):
-    """只读字节指纹：不建 sqlite 连接 ⇒ 不会触发 WAL checkpoint（纪律档 §十四）。"""
-    if not path.exists():
-        return ("absent", 0, "0" * 8)
-    b = path.read_bytes()
-    wal = path.with_suffix(path.suffix + "-wal")
-    return (len(b), hashlib.sha256(b).hexdigest()[:8], wal.stat().st_size if wal.exists() else -1)
-
-
-@pytest.fixture(autouse=True)
-def prod_db_untouched():
-    """每条用例的写库守卫：前后两次指纹必须逐位相同。"""
-    before = _db_fingerprint(PROD_DB)
-    yield before
-    after = _db_fingerprint(PROD_DB)
-    assert after == before, (
-        "生产库 data/progress.db 在本条用例期间被写过！"
-        f" 前={before} 后={after}（size, sha8, wal_bytes）"
-    )
+pytestmark = pytest.mark.usefixtures("unchanged_default_progress_db")
 
 
 @pytest.fixture(autouse=True)
@@ -201,7 +180,7 @@ def test_real_content_problem_rejudges_identically(dao, offline_llm):
 
 
 # ---------------------------------------------------------------- 反馈缓存契约
-def test_feedback_cache_key_separates_lang_pid_and_code(dao, monkeypatch):
+def test_feedback_cache_key_separates_lang_pid_and_code(dao, monkeypatch, mock_ai_transport):
     """`_feedback_cache` 是进程级全局：键必须含 (lang, pid, code) 三维，否则重复判题会串味。
 
     用真 `_call_chain`（此处换成计数假实现）测命中：
@@ -231,7 +210,7 @@ def test_feedback_cache_key_separates_lang_pid_and_code(dao, monkeypatch):
     assert n["c"] == 3, "换 code 未换缓存条目 ⇒ 键里丢了 code 哈希"
 
 
-def test_ai_feedback_cache_never_stores_unavailable_text(dao, monkeypatch):
+def test_ai_feedback_cache_never_stores_unavailable_text(dao, monkeypatch, mock_ai_transport):
     """LLM 不可用时的兜底文本不得入缓存——否则「稍后再试」会被永久钉成答案。
 
     覆盖面自证：本桩先以「不可用」跑一次，再以「可用」跑一次，第二次必须真外呼并返回新文本。
@@ -258,14 +237,14 @@ def test_ai_feedback_cache_never_stores_unavailable_text(dao, monkeypatch):
 
 
 # ---------------------------------------------------------------- 无 dao 分支的落点
-def test_judge_without_dao_lands_in_sandbox_never_production(dao, offline_llm, sandbox_db):
+def test_judge_without_dao_lands_in_sandbox_never_production(dao, offline_llm, sandbox_db, default_progress_snapshot):
     """`judge(..., dao=None)` 这条真实存在的分支必须写沙盒、不得碰生产库。
 
     本仓 14 行幽灵数据事故的成因就是这一支。断言两侧同时给：
       · 沙盒库里确有本次 attempts 行（证明写入真的发生了，不是"哪儿都没写"的假绿）；
-      · 生产库指纹由 autouse 守卫在 teardown 复核。
+      · 临时默认库指纹由守卫在 teardown 复核。
     """
-    prod_before = _db_fingerprint(PROD_DB)
+    default_before = default_progress_snapshot()
     p = {"id": "python/no_dao/1", "title": "t", "statement": "s", "expected_output": "Hello\n"}
     r = judge("python", p, 'print("Hello")', dao=None)
     assert r.passed is True, r
@@ -280,7 +259,7 @@ def test_judge_without_dao_lands_in_sandbox_never_production(dao, offline_llm, s
     finally:
         probe.close()
     assert rows == [("python", "python/no_dao/1", 1)], rows
-    assert _db_fingerprint(PROD_DB) == prod_before
+    assert default_progress_snapshot() == default_before
 
 
 # ---------------------------------------------------------------- 测试顺序稳定性

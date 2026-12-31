@@ -48,7 +48,7 @@ SELECT name,
 FROM employees;
 ```
 
-`CAST(... AS INTEGER)` 把浮点向下取整。
+`CAST(... AS INTEGER)` 丢掉小数部分，也就是向零截断。例如，`1.5` 变成 `1`，`-1.5` 变成 `-1`。工龄为非负数时，这里才等同于向下取整。
 
 ## 按月统计（Cohort）
 
@@ -74,10 +74,10 @@ WHERE leave_date IS NULL
 ## 常见错误
 
 1. **日期当字符串比较**：`hire_date >= '2026-01-01'` 在 ISO 格式下能工作（按字典序刚好对齐时间），但其他格式不一定
-2. **STRFTIME 占位符大小写**：`%y` 是 2 位年（'26'），`%Y` 是 4 位年（'2026'）
+2. **STRFTIME 的年份格式**：SQLite 的 `%Y` 返回四位年份。要显示两位年份，可用 `SUBSTR(STRFTIME('%Y', date), 3, 2)`。`%y` 在 SQLite 中不受支持。
 3. **'now' 是 UTC**：SQLite 默认 UTC；要本地时间用 `'now', 'localtime'`
 4. **JULIANDAY 跨标准时间转换**：DST 切换会出现非整数天差
 
 ## 现在做练习
 
-5 道题：DATE('now')、STRFTIME 提取月、JULIANDAY 算工龄、按月分组、最近 30 天。
+5 道题：日期加七天、提取年月、计算日差、按月分组、最近 365 天。

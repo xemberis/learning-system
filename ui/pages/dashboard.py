@@ -200,7 +200,7 @@ def _render_dashboard_body(dao):
                     st.caption(f"错题 {s.get('wrong', 0)} · 累计提交 {attempts} 次")
 
     _render_recommendation_funnel(dao)
-    _render_review_health(dao)
+    _render_review_health(dao, courses)
     _render_rubric_trends(dao)
 
     section_title("今日推荐（优先错题，再做新题）")
@@ -788,18 +788,18 @@ def _render_recommendation_funnel(dao):
             st.markdown(header + "\n".join(rows_md))
 
 
-def _render_review_health(dao):
+def _render_review_health(dao, courses=None):
     """复习健康度 v2：逾期分桶、高风险题、平均间隔。"""
     section_title("💊 复习健康度", anchor="study-review")
-    stats = dao.review_health_stats()
+    if courses is None:
+        courses = current_course_ids()
+    stats = dao.review_health_stats((lang, pid) for lang, ids in courses.items() for pid in ids)
     risk_count = stats.get("high_risk_count", len(stats["high_risk"]))
     if stats["total_pool"] == 0:
         render_empty_state("还没有进入复习循环的题目", "做对题后会自动加入间隔复习", compact=True)
         return
 
-    avg_interval = dao.conn.execute(
-        "SELECT AVG(interval_days) FROM review_state"
-    ).fetchone()[0] or 0
+    avg_interval = stats.get("avg_interval", 0)
 
     c1, c2, c3, c4 = st.columns(4)
     with c1:
@@ -810,7 +810,7 @@ def _render_review_health(dao):
     with c3:
         st.metric("高风险题", risk_count)
     with c4:
-        st.metric("平均间隔", f"{avg_interval:.0f} 天")
+        st.metric("平均间隔", f"{avg_interval:g} 天")
 
     if stats["total_due"] > 0:
         b = stats["buckets"]
@@ -849,7 +849,7 @@ def _render_rubric_trends(dao):
             f'<span style="min-width:80px;font-size:13px;">{html.escape(label)}</span>'
             f'<div style="flex:1;background:#E2E8F0;border-radius:4px;height:14px;">'
             f'<div style="width:{pct*100:.0f}%;background:{bar_color};border-radius:4px;height:14px;"></div></div>'
-            f'<span style="min-width:60px;font-size:13px;color:#475569;">{avg:.0f} 分 ({cnt}题)</span>'
+            f'<span style="min-width:60px;font-size:13px;color:#475569;">{avg:.0f} 分 ({cnt} 条评分)</span>'
             f'</div>',
             unsafe_allow_html=True,
         )

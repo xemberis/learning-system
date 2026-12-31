@@ -81,7 +81,12 @@ def summarize_calibration(records: Iterable[dict], *, min_samples: int = 5) -> d
     """Aggregate metacognitive calibration metrics with explicit sample-size guard."""
     rated = 0
     unrated = 0
-    brier_sum = 0.0
+    from decimal import Decimal
+
+    losses = {(key, success): (Decimal(str(prob)) - int(success)) ** 2
+              for key, prob in CONFIDENCE_MAP.items() if prob is not None
+              for success in (True, False)}
+    brier_sum = Decimal(0)
     overconfident = 0
     underconfident = 0
     calibrated = 0
@@ -115,9 +120,8 @@ def summarize_calibration(records: Iterable[dict], *, min_samples: int = 5) -> d
             unrated += 1
             continue
         rated += 1
-        actual = 1.0 if (passed and not has_uncertain) else 0.0
-        brier_sum += (prob - actual) ** 2
-        outcome = rec.get("calibration") or calibration_outcome(conf, passed, has_uncertain=has_uncertain)
+        brier_sum += losses[conf, passed and not has_uncertain]
+        outcome = calibration_outcome(conf, passed, has_uncertain=has_uncertain)
         if outcome == "overconfident":
             overconfident += 1
         elif outcome == "underconfident":
@@ -130,10 +134,12 @@ def summarize_calibration(records: Iterable[dict], *, min_samples: int = 5) -> d
         "unrated_count": unrated,
         "sufficient": rated >= min_samples,
         "min_samples": min_samples,
-        "brier_score": round(brier_sum / rated, 3) if rated else None,
+        "brier_score": float(round(brier_sum / rated, 3)) if rated else None,
         "overconfident_count": overconfident,
         "underconfident_count": underconfident,
         "calibrated_count": calibrated,
         "uncertain_item_rate": round(uncertain_items / total_rubric_items, 3) if total_rubric_items else None,
+        "anchor_count": anchored_count,
+        "anchor_total": total_with_anchor_field,
         "evidence_anchor_rate": round(anchored_count / total_with_anchor_field, 3) if total_with_anchor_field else None,
     }

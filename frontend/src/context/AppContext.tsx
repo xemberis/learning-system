@@ -11,7 +11,7 @@ interface AppContextValue {
   effectiveOffline: boolean;
   pendingSaves: Record<string, PendingSavePayload>;
   rememberPending: (item: PendingSavePayload) => void;
-  forgetPending: (lang: string, pid: string) => void;
+  forgetPending: (key: string) => void;
   cmdOpen: boolean;
   setCmdOpen: (v: boolean) => void;
   shortcutsOpen: boolean;
@@ -43,6 +43,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   });
   const [pendingSaves, setPendingSaves] = useState<Record<string, PendingSavePayload>>({});
+  const pendingSequence = useRef(0);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [zenMode, setZenMode] = useState(false);
@@ -95,13 +96,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const rememberPending = useCallback((item: PendingSavePayload) => {
-    setPendingSaves((prev) => ({ ...prev, [`${item.lang}::${item.pid}`]: item }));
+    const key = item.recovery_id
+      ? JSON.stringify([item.lang, item.pid, item.recovery_id])
+      : `legacy:${++pendingSequence.current}`;
+    setPendingSaves((prev) => ({ ...prev, [key]: item }));
   }, []);
 
-  const forgetPending = useCallback((lang: string, pid: string) => {
+  const forgetPending = useCallback((key: string) => {
     setPendingSaves((prev) => {
       const next = { ...prev };
-      delete next[`${lang}::${pid}`];
+      delete next[key];
       return next;
     });
   }, []);

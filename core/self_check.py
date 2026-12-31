@@ -1,5 +1,5 @@
 """Local course checkpoints. Keep original answers separate from AI grades."""
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import logging
 from typing import Optional
@@ -11,9 +11,12 @@ from core.metacognition import (
     normalize_confidence,
     normalize_rubric_marks,
 )
+from core.progress import PRACTICE_PASS_CLOCK_PREFIX
 
-DELAY = timedelta(hours=48)
+from core.transfer_clock import release_window
+
 logger = logging.getLogger(__name__)
+FIRST_ANSWER_PREFIX = "pilot:first:"
 
 
 def validate_checkpoint(data):
@@ -36,27 +39,42 @@ def validate_checkpoint(data):
             raise ValueError("请提供题面、参考答案和三个自评要点")
 
 
+def _transfer_window(dao, lang, prerequisites, now):
+    ids = [item.id for item in prerequisites]
+    if not ids:
+        return 0, None, None
+    params = ",".join("?" for _ in ids)
+    # Legacy attempts have no separate assessment clock. Never place a pass before its locked answer.
+    first = dict(dao.conn.execute(
+        "SELECT a.problem_id, MIN(MAX(record_utc(a.ts), COALESCE(record_utc(m.value), record_utc(a.ts)))) "
+        "FROM attempts a LEFT JOIN transfer_ids t ON t.kind='attempts' AND t.local_id=a.id "
+        "LEFT JOIN meta m ON m.key=? || t.transfer_id "
+        f"WHERE a.lang=? AND a.passed=1 AND a.problem_id IN ({params}) GROUP BY a.problem_id",
+        (PRACTICE_PASS_CLOCK_PREFIX, lang, *ids),
+    ))
+    return release_window((first.get(pid) for pid in ids), now)
+
+
+def initial_page(problem):
+    """Return the practice or preview material, independent of the current clock."""
+    return dict(problem.checkpoint, statement=problem.statement, reference_answer=problem.reference_answer,
+                rubric=[x.removeprefix("- ") for x in problem.rubric.splitlines() if x.strip()])
+
+
 def exercise_page(problem, topic, dao, now=None):
     """Use a different case for the delayed check. Previews never earn credit."""
     cp = problem.checkpoint
-    page = dict(cp, statement=problem.statement, reference_answer=problem.reference_answer,
-                rubric=[x.removeprefix("- ") for x in problem.rubric.splitlines() if x.strip()])
+    page = initial_page(problem)
     if "transfer" not in cp:
         return page, "practice", None
     now = now or datetime.now(timezone.utc)
-    dates = []
-    for other in topic.problems:
-        if other.id == problem.id:
-            break
-        row = dao.conn.execute(
-            "SELECT min(julianday(ts)) FROM attempts WHERE lang=? AND problem_id=? AND passed=1",
-            ("agent_dev", other.id),
-        ).fetchone()
-        if not row or row[0] is None:
-            return page, "preview", None
-        dates.append(datetime.fromtimestamp(round((row[0] - 2440587.5) * 86400, 3), timezone.utc))
-    due = max(dates) + DELAY
-    if now < due:
+    idx = next((i for i, item in enumerate(topic.problems) if item.id == problem.id), 0)
+    lang = problem.id.partition("/")[0]
+    _, due, remaining = _transfer_window(dao, lang, topic.problems[:idx], now)
+    if remaining != 0 and not dao.conn.execute(
+        "SELECT 1 FROM attempts WHERE lang=? AND problem_id=? AND passed=1 LIMIT 1",
+        (lang, problem.id),
+    ).fetchone():
         return page, "preview", due
     return cp["transfer"], "transfer", due
 
@@ -81,7 +99,7 @@ def freeze_answer(dao, pid, phase, choice, reason, *,
     """Store the first answer before showing the key, retaining the initial evidence on retry."""
     if type(choice) is not int or not reason.strip():
         raise ValueError("请选择一项并写下判断依据。")
-    key = f"pilot:first:{phase}:{pid}"
+    key = f"{FIRST_ANSWER_PREFIX}{phase}:{pid}"
     answer = {
         "choice": choice,
         "reason": reason.strip(),
@@ -157,12 +175,66 @@ def record_preview_event(dao, problem, page, answer, marks) -> dict:
     return payload
 
 
-def saved_check(dao, pid, answer):
-    """A locked answer keeps its original result, even after later attempts."""
+def _answer_code(page, answer):
+    choice, reason, stamp = answer.get("choice"), answer.get("reason"), answer.get("ts")
+    if (type(choice) is not int or not 0 <= choice < len(page["options"])
+            or not isinstance(reason, str) or not isinstance(stamp, str)):
+        return None
+    return f"{page['options'][choice]}\n{reason}\n作答编号 {stamp}"
+
+
+def _saved_results(dao, pid, stamp, code):
     return dao.conn.execute(
-        "SELECT passed, ai_feedback FROM attempts WHERE lang='agent_dev' "
-        "AND problem_id=? AND ts=? LIMIT 1", (pid, answer["ts"]),
-    ).fetchone()
+        "SELECT passed, ai_feedback, CASE WHEN COUNT(*)=1 THEN MIN(id) END "
+        "FROM attempts WHERE lang='agent_dev' "
+        "AND problem_id=? AND code=? AND (ts=? OR record_utc(ts)=record_utc(?)) "
+        "GROUP BY passed, ai_feedback LIMIT 2",
+        (pid, code, stamp, stamp),
+    ).fetchall()
+
+
+def saved_check(dao, pid, page, answer):
+    """Recover the locked answer, even if another device used the same clock tick."""
+    code = _answer_code(page, answer)
+    if code is None:
+        return None
+    results = _saved_results(dao, pid, answer["ts"], code)
+    return results[0][:2] if len(results) == 1 else None
+
+
+def _saved_assessment(dao, pid, phase, attempt_id, passed):
+    """Read evidence only from an identifiable saved attempt, including imported records."""
+    if attempt_id is None:
+        return None
+    for raw, in dao.conn.execute(
+        "SELECT payload_json FROM learning_events WHERE event_type='self_check_assessed' "
+        "AND lang='agent_dev' AND problem_id=? ORDER BY record_utc(created_at), id",
+        (pid,),
+    ):
+        try:
+            payload = json.loads(raw or "{}")
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if (not isinstance(payload, dict) or type(payload.get("attempt_id")) is not int
+                or payload["attempt_id"] != attempt_id or payload.get("phase") != phase
+                or _mark(payload.get("passed")) is not passed):
+            continue
+        score, choice = payload.get("score"), _mark(payload.get("choice_correct"))
+        if type(score) is not int or not 0 <= score <= 10 or choice is None:
+            continue
+        try:
+            states = normalize_rubric_marks(payload.get("rubric_states"))
+        except ValueError:
+            continue
+        confidence = normalize_confidence(payload.get("confidence"))
+        calibration = payload.get("calibration")
+        if calibration not in ("unrated", "calibrated", "overconfident", "underconfident",
+                               "moderate_hit", "moderate_miss"):
+            calibration = "unrated"
+        return dict(score=score, choice_correct=choice, rubric_states=states,
+                    uncertain_count=states.count("uncertain"), confidence=confidence, calibration=calibration,
+                    history_only=_mark(payload.get("history_only")) is True)
+    return None
 
 
 def save_check(dao, problem, page, phase, answer, marks):
@@ -171,21 +243,34 @@ def save_check(dao, problem, page, phase, answer, marks):
     states = normalize_rubric_marks(marks)
     passed, score, feedback = assess(page, answer, states)
     # Distinguish an intentional new answer from a retry of the same submission.
-    code = page["options"][answer["choice"]] + "\n" + answer["reason"] + "\n作答编号 " + answer["ts"]
+    code = _answer_code(page, answer)
+    if code is None:
+        return JudgeResult(False, None, "无法核对本次回答，请刷新题面后重新锁定。", "", "", retryable=True)
     kind = "异日复测" if phase == "transfer" else "本机练习"
-    result = JudgeResult(passed, None, f"{kind} · 自评 {score}/10 · {feedback}", "", "",
-                         pending_save=PendingSave("agent_dev", problem.id, code, problem.difficulty,
-                                                  submitted_at=answer["ts"]))
     with dao.conn:
         if not dao.conn.in_transaction:
             dao.conn.execute("BEGIN IMMEDIATE")
-        previous = saved_check(dao, problem.id, answer)
-        if previous is not None:
-            return JudgeResult(bool(previous[0]), None, previous[1], "", "", replayed=True)
+        previous = _saved_results(dao, problem.id, answer["ts"], code)
+        if len(previous) > 1:
+            return JudgeResult(False, None, "同一份旧作答有不同判定，请刷新题面后重新锁定。", "", "",
+                               retryable=True)
+        if previous:
+            saved_passed, saved_feedback, attempt_id = previous[0]
+            assessment = _saved_assessment(dao, problem.id, phase, attempt_id, bool(saved_passed))
+            return JudgeResult(bool(saved_passed), None, saved_feedback or "", "", "", replayed=True,
+                               attempt_id=attempt_id, history_only=bool(assessment and assessment["history_only"]),
+                               self_check_grade=assessment)
+        practice_passed_at = dao.submission_time() if passed and phase == "practice" else None
+        result = JudgeResult(passed, None, f"{kind} · 自评 {score}/10 · {feedback}", "", "",
+                             pending_save=PendingSave("agent_dev", problem.id, code, problem.difficulty,
+                                                      submitted_at=answer["ts"],
+                                                      practice_passed_at=practice_passed_at))
         saved = save_judgement(result, dao)
     if saved.pending_save is None and not saved.replayed:
+        payload = _self_check_payload(page, phase, answer, states, attempt_id=saved.attempt_id)
+        payload["history_only"] = saved.history_only
+        saved.self_check_grade = payload
         try:
-            payload = _self_check_payload(page, phase, answer, states, attempt_id=saved.attempt_id)
             dao.emit_event(
                 "self_check_assessed",
                 lang="agent_dev",
@@ -199,6 +284,35 @@ def save_check(dao, problem, page, phase, answer, marks):
     return saved
 
 
+def _mark(value):
+    return bool(value) if type(value) in (bool, int) and value in (0, 1) else None
+
+
+def _latest_transfer_marks(dao, lang, problem_id):
+    """Bind both marks to one saved attempt. Delivery can lag or fail."""
+    latest = dao.conn.execute(
+        "SELECT id, record_utc(ts) AS stamp FROM attempts WHERE lang=? AND problem_id=? "
+        "ORDER BY stamp DESC, id DESC LIMIT 1", (lang, problem_id),
+    ).fetchone()
+    if latest is None or latest[1] is None:
+        return None, None
+    for raw, in dao.conn.execute(
+        "SELECT payload_json FROM learning_events WHERE event_type='self_check_assessed' "
+        "AND lang=? AND problem_id=? ORDER BY record_utc(created_at) DESC, id DESC",
+        (lang, problem_id),
+    ):
+        try:
+            event = json.loads(raw or "{}")
+        except (TypeError, ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get("phase") != "transfer":
+            continue
+        number = event.get("attempt_id")
+        if type(number) is int and number == latest[0]:
+            return _mark(event.get("choice_correct")), _mark(event.get("key_rubric_hit"))
+    return None, None
+
+
 def transfer_readiness(dao, now=None) -> list[dict]:
     """Single source of truth for all 48h delayed-transfer checkpoints."""
     from core.loader import load_language
@@ -210,18 +324,10 @@ def transfer_readiness(dao, now=None) -> list[dict]:
             for idx, problem in enumerate(topic.problems):
                 if problem.judge_mode != "self_check" or "transfer" not in (problem.checkpoint or {}):
                     continue
-                prereq_problems = topic.problems[:idx]
-                prereqs_total = len(prereq_problems)
-                prereqs_done = 0
-                for other in prereq_problems:
-                    row = dao.conn.execute(
-                        "SELECT 1 FROM attempts WHERE lang=? AND problem_id=? AND passed=1 LIMIT 1",
-                        (lang, other.id),
-                    ).fetchone()
-                    if row:
-                        prereqs_done += 1
-
-                _page, phase, due = exercise_page(problem, topic, dao, now=now)
+                prereqs_total = idx
+                prereqs_done, due, hours_remaining = _transfer_window(
+                    dao, lang, topic.problems[:idx], now
+                )
                 att_row = dao.conn.execute(
                     "SELECT COUNT(*), COALESCE(SUM(passed), 0) FROM attempts WHERE lang=? AND problem_id=?",
                     (lang, problem.id),
@@ -235,34 +341,20 @@ def transfer_readiness(dao, now=None) -> list[dict]:
                     (lang, problem.id),
                 ).fetchone()[0] or 0)
 
-                latest_choice_correct = None
-                latest_key_rubric_hit = None
-                ev_row = dao.conn.execute(
-                    "SELECT payload_json FROM learning_events WHERE event_type='self_check_assessed' "
-                    "AND lang=? AND problem_id=? ORDER BY julianday(created_at) DESC, id DESC LIMIT 1",
-                    (lang, problem.id),
-                ).fetchone()
-                if ev_row and ev_row[0]:
-                    try:
-                        p = json.loads(ev_row[0])
-                        if p.get("phase") == "transfer":
-                            latest_choice_correct = p.get("choice_correct")
-                            latest_key_rubric_hit = p.get("key_rubric_hit")
-                    except (TypeError, ValueError):
-                        pass
+                latest_choice_correct, latest_key_rubric_hit = (
+                    _latest_transfer_marks(dao, lang, problem.id)
+                    if transfer_attempts else (None, None)
+                )
 
                 if transfer_passed > 0:
                     status = "completed"
                     hours_remaining = 0.0
-                elif phase == "transfer":
+                elif hours_remaining == 0:
                     status = "ready"
-                    hours_remaining = 0.0
                 elif due is not None:
                     status = "waiting_48h"
-                    hours_remaining = max(0.0, round((due - now).total_seconds() / 3600.0, 1))
                 else:
                     status = "locked_prereqs"
-                    hours_remaining = None
 
                 out.append({
                     "lang": lang,

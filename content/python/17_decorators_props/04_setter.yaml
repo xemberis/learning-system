@@ -35,6 +35,12 @@ expected_output: |
 tests:
   - stdin: "25\n"
     expected_output: "25.0\n"
+  - stdin: "-300\n"
+    expected_output: "error\n"
+  - stdin: "-273.15\n"
+    expected_output: "-273.15\n"
+  - stdin: "-273.151\n"
+    expected_output: "error\n"
 hints:
   - "if value < -273.15: raise ValueError('too cold')"
   - "else: self._c = value"

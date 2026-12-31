@@ -20,7 +20,13 @@ expected_output: |
 tests:
   - stdin: "2024\n"
     expected_output: "yes\n"
+  - stdin: "1900\n"
+    expected_output: "no\n"
+  - stdin: "2000\n"
+    expected_output: "yes\n"
+  - stdin: "2023\n"
+    expected_output: "no\n"
 hints:
   - "用 and / or 把两个条件拼起来"
   - "可以写成：(year % 4 == 0 and year % 100 != 0) or year % 400 == 0"
-  - "输出全小写：yes / no"
+  - "建议按示例用小写 yes / no，判题接受相同单词的大小写变体"

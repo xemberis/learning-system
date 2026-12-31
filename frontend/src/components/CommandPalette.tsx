@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Search,
@@ -18,6 +18,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { api, problemUrl } from '../lib/api';
 import { fetchCached } from '../lib/cache';
+import { useDialogA11y } from '../lib/useDialogA11y';
 import { CourseBadge } from './BrandIcons';
 
 interface CatalogRow {
@@ -57,6 +58,17 @@ export function CommandPalette() {
   const [results, setResults] = useState<CatalogRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useDialogA11y(cmdOpen, dialogRef, setCmdOpen, 'commands');
+
+  useEffect(() => {
+    if (!cmdOpen) return;
+    const activeEl = listRef.current?.querySelector<HTMLElement>('[data-cmd-active="true"]');
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [activeIndex, cmdOpen]);
 
   useEffect(() => {
     if (!cmdOpen) {
@@ -179,29 +191,38 @@ export function CommandPalette() {
 
   const routeOffset = quickActions.length;
   const probOffset = routeOffset + filteredRoutes.length;
+  const problemIndexMap = new Map<string, number>();
+  let nextSelectableIdx = probOffset;
+  results.forEach((item) => {
+    if (item.available) {
+      problemIndexMap.set(`${item.lang}:${item.problem_id}`, nextSelectableIdx++);
+    }
+  });
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/35 px-4 pt-20 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/35 px-4 pt-10 sm:pt-20"
       onClick={() => setCmdOpen(false)}
       role="dialog"
       aria-modal="true"
       aria-label="全局搜索与快捷命令"
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-[#122B24]/15 bg-white shadow-2xl"
+        ref={dialogRef}
+        tabIndex={-1}
+        className="w-full max-w-xl overflow-hidden rounded-xl border border-[#102821]/15 bg-white shadow-2xl focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-3 border-b border-[#122B24]/8 px-4 py-3">
-          <Search className="h-4 w-4 text-[#1F6852]" />
+        <div className="flex items-center gap-2.5 border-b border-[#102821]/8 px-4 py-3">
+          <Search className="h-4 w-4 shrink-0 text-[#1F6852]" />
           <input
-            autoFocus
+            ref={inputRef}
+            data-autofocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                setCmdOpen(false);
-              } else if (e.key === 'ArrowDown') {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setActiveIndex((i) => (selectableItems.length ? (i + 1) % selectableItems.length : 0));
               } else if (e.key === 'ArrowUp') {
@@ -215,22 +236,35 @@ export function CommandPalette() {
               }
             }}
             placeholder="搜索题目、专题、页面，或输入快捷操作（如「主题」「复习」）…"
-            className="w-full bg-transparent text-sm text-[#152522] placeholder-[#7A8C88] focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent text-sm text-[#13221F] placeholder-[#5C706B] focus:outline-none"
           />
+          {query && (
+            <button
+              type="button"
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
+              className="rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[#536863] transition-colors hover:bg-[#EEF4F1] hover:text-[#13221F]"
+              aria-label="清空搜索词"
+            >
+              清空
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setCmdOpen(false)}
-            className="rounded-lg p-1 text-[#657975] hover:bg-[#EAF4EE]"
+            className="rounded-lg p-1 text-[#536863] transition-colors hover:bg-[#EAF4EE]"
             aria-label="关闭命令面板"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="custom-scroll max-h-[430px] overflow-y-auto p-2">
+        <div ref={listRef} className="custom-scroll max-h-[62vh] overflow-y-auto p-2 sm:max-h-[430px]">
           {quickActions.length > 0 && (
             <div className="mb-2">
-              <div className="px-2.5 py-1 text-[11px] font-semibold text-[#7A8C88]">快捷操作</div>
+              <div className="px-2.5 py-1 text-[11px] font-semibold text-[#5C706B]">快捷操作</div>
               {quickActions.map((act, idx) => {
                 const Icon = act.icon;
                 const active = activeIndex === idx;
@@ -238,14 +272,15 @@ export function CommandPalette() {
                   <button
                     key={act.id}
                     type="button"
+                    data-cmd-active={active ? 'true' : undefined}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => triggerSelected(idx)}
-                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm transition-colors ${
-                      active ? 'bg-[#EAF4EE] font-semibold text-[#154A3A]' : 'text-[#152522] hover:bg-[#F5F7F6]'
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
+                      active ? 'bg-[#EAF4EE] font-semibold text-[#144435]' : 'text-[#13221F] hover:bg-[#F4F6F5]'
                     }`}
                   >
-                    <Icon className="h-4 w-4 text-[#1F6852]" />
-                    <span>{act.label}</span>
+                    <Icon className="h-4 w-4 shrink-0 text-[#1F6852]" />
+                    <span className="truncate">{act.label}</span>
                   </button>
                 );
               })}
@@ -254,7 +289,7 @@ export function CommandPalette() {
 
           {filteredRoutes.length > 0 && (
             <div className="mb-2">
-              <div className="px-2.5 py-1 text-[11px] font-semibold text-[#7A8C88]">页面跳转</div>
+              <div className="px-2.5 py-1 text-[11px] font-semibold text-[#5C706B]">页面跳转</div>
               {filteredRoutes.map((r, idx) => {
                 const Icon = r.icon;
                 const flatIdx = routeOffset + idx;
@@ -263,48 +298,51 @@ export function CommandPalette() {
                   <button
                     key={r.path}
                     type="button"
+                    data-cmd-active={active ? 'true' : undefined}
                     onMouseEnter={() => setActiveIndex(flatIdx)}
                     onClick={() => triggerSelected(flatIdx)}
-                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm transition-colors ${
-                      active ? 'bg-[#EAF4EE] font-semibold text-[#154A3A]' : 'text-[#152522] hover:bg-[#F5F7F6]'
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors ${
+                      active ? 'bg-[#EAF4EE] font-semibold text-[#144435]' : 'text-[#13221F] hover:bg-[#F4F6F5]'
                     }`}
                   >
-                    <Icon className="h-4 w-4 text-[#1F6852]" />
-                    <span>{r.label}</span>
+                    <Icon className="h-4 w-4 shrink-0 text-[#1F6852]" />
+                    <span className="truncate">{r.label}</span>
                   </button>
                 );
               })}
             </div>
           )}
 
-          <div className="px-2.5 py-1 text-[11px] font-semibold text-[#7A8C88]">
+          <div className="px-2.5 py-1 text-[11px] font-semibold text-[#5C706B]">
             {loading ? '搜索中…' : `匹配练习（${results.length}）`}
           </div>
           {results.length === 0 && !loading ? (
-            <div className="px-3 py-5 text-center text-xs text-[#657975]">没有匹配的练习</div>
+            <div className="px-3 py-5 text-center text-xs text-[#536863]">没有匹配的练习</div>
           ) : (
-            results.map((item, idx) => {
-              const flatIdx = probOffset + idx;
-              const active = activeIndex === flatIdx;
+            results.map((item) => {
+              const rowKey = `${item.lang}:${item.problem_id}`;
+              const flatIdx = problemIndexMap.get(rowKey);
+              const active = flatIdx !== undefined && activeIndex === flatIdx;
               return (
                 <button
-                  key={`${item.lang}:${item.problem_id}`}
+                  key={rowKey}
                   type="button"
                   disabled={!item.available}
-                  onMouseEnter={() => setActiveIndex(flatIdx)}
+                  data-cmd-active={active ? 'true' : undefined}
+                  onMouseEnter={() => flatIdx !== undefined && setActiveIndex(flatIdx)}
                   onClick={() => {
                     setCmdOpen(false);
                     navigate(problemUrl(item.lang, item.problem_id));
                   }}
-                  className={`flex w-full items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition-colors disabled:opacity-50 ${
-                    active ? 'bg-[#EAF4EE]' : 'hover:bg-[#F5F7F6]'
+                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors disabled:opacity-50 ${
+                    active ? 'bg-[#EAF4EE]' : 'hover:bg-[#F4F6F5]'
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     <CourseBadge lang={item.lang} size="xs" />
                     <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-[#152522]">{item.title}</div>
-                      <div className="truncate text-xs text-[#657975]">
+                      <div className="truncate text-sm font-medium text-[#13221F]">{item.title}</div>
+                      <div className="truncate text-xs text-[#536863]">
                         {item.topic}
                         {item.saved_at ? ` · 有草稿 (${item.saved_at})` : ''}
                       </div>
@@ -316,7 +354,7 @@ export function CommandPalette() {
                         ? 'bg-[#EAF4EE] text-[#126B57]'
                         : item.status === 'wrong'
                           ? 'bg-[#FFF0F1] text-[#C83E4D]'
-                          : 'bg-[#F0F4F2] text-[#657975]'
+                          : 'bg-[#EEF3F0] text-[#536863]'
                     }`}
                   >
                     {item.status === 'solved' ? '已通过' : item.status === 'wrong' ? '待改' : '未尝试'}
@@ -327,7 +365,7 @@ export function CommandPalette() {
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-[#122B24]/8 bg-[#F9FBFA] px-4 py-2 text-[11px] text-[#7A8C88]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#102821]/8 bg-[#F8FAF9] px-4 py-2 text-[11px] text-[#5C706B]">
           <span>↑↓ 选择 · Enter 执行 · Esc 关闭</span>
           <span>按 ? 查看全部快捷键</span>
         </div>

@@ -11,6 +11,8 @@ buttons={label: True}＋副作用（route/navigate）。只加测试不改页面
 """
 from unittest.mock import MagicMock
 
+import pytest
+
 import ui.pages.home as home_page
 from tests.test_ui_behavior import FakeStreamlit
 
@@ -61,15 +63,18 @@ def test_新手区_直接开始python_走navigate(monkeypatch):
     assert navigated and navigated[0][0] == "python", "「直接开始 Python」应导航 python"
 
 
-def test_继续学习区_plan空_显示全部完成(monkeypatch):
+@pytest.mark.parametrize("offline", [True, False])
+def test_继续学习区_plan空_区分离线和全部完成(monkeypatch, offline):
     fake = HomeFake()
     _patch_st(monkeypatch, fake)
+    monkeypatch.setattr(home_page, "ai_disabled", lambda: offline)
     monkeypatch.setattr(home_page, "recommend", lambda n=1, dao=None: [])
     import core.achievements as ach
     monkeypatch.setattr(ach, "get_progress_summary", lambda dao: {"earned": 0, "total": 22})
     home_page._render_next_action(_dao(), grand_attempted=10)
     markdowns = [str(c[1][0]) for c in fake.calls if c[0] == "markdown"]
-    assert any("当前课程已全部完成" in m for m in markdowns)
+    assert any("当前课程已全部完成" in m for m in markdowns) == (not offline)
+    assert any("目前没有可推荐的本地判题练习" in m for m in markdowns) == offline
 
 
 def test_复习区_全零显示无任务_非零显示计数(monkeypatch):

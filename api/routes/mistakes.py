@@ -22,8 +22,8 @@ def _can_grade(problem, local_only: bool) -> bool:
 
 
 def _lookup_for_keys(keys):
-    langs = {k[0] for k in keys if k[0] in ALL_LANGS}
     key_set = set(keys)
+    langs = {lang for lang, _ in key_set if lang in ALL_LANGS}
     return {
         (lang, p.id): (topic, p)
         for lang in langs
@@ -56,6 +56,27 @@ def _match_mistakes(mistakes, lang: Optional[str], query: str, only_available: b
     return out
 
 
+def _wrong_candidates(rows, lookup, local_only: bool):
+    for row in rows:
+        lang, pid = row["lang"], row["problem_id"]
+        topic, problem = lookup.get((lang, pid), (None, None))
+        if topic and _can_grade(problem, local_only):
+            yield lang, pid, topic, problem
+
+
+def _due_candidates(dao: ProgressDAO, local_only: bool, scope: Optional[str] = None):
+    lookup = {
+        (lang, p.id): (topic, p)
+        for lang in ALL_LANGS if scope is None or lang == scope
+        for topic in load_language(lang)
+        for p in topic.problems
+        if _can_grade(p, local_only)
+    }
+    for lang, pid in dao.current_due_dates(lookup, exclude_wrong=True):
+        topic, problem = lookup[lang, pid]
+        yield lang, pid, topic, problem
+
+
 def pick_next_review(
     dao: ProgressDAO,
     queue: str,
@@ -77,21 +98,13 @@ def pick_next_review(
             lookup = _lookup_for_keys((r["lang"], r["problem_id"]) for r in rows)
             if query:
                 rows = _match_mistakes(rows, scope, query, False, local_only, lookup)
-            keys = [(r["lang"], r["problem_id"]) for r in rows]
+            candidates = _wrong_candidates(rows, lookup, local_only)
         else:
-            lookup = {
-                (l, p.id): (t, p)
-                for l in ALL_LANGS if (scope is None or l == scope)
-                for t in load_language(l)
-                for p in t.problems
-                if _can_grade(p, local_only)
-            }
-            keys = list(dao.current_due_dates(lookup, exclude_wrong=True).keys())
-        for l, pid in keys:
+            candidates = _due_candidates(dao, local_only, scope)
+        for l, pid, topic, prob in candidates:
             if (l, pid) == current or (scope is not None and l != scope):
                 continue
-            topic, prob = lookup.get((l, pid), (None, None))
-            if topic and (topic_slug is None or topic.slug == topic_slug) and _can_grade(prob, local_only):
+            if topic_slug is None or topic.slug == topic_slug:
                 return {
                     "lang": l,
                     "topic_slug": topic.slug,
@@ -212,6 +225,8 @@ def get_mistakes(
 
     weak_topics = sorted(topic_stats.values(), key=lambda x: -x["count"])
     ready_transfers = [t for t in transfer_readiness(dao) if t["status"] == "ready"]
+    wrong_scopes = {lang for lang, _, _, _ in _wrong_candidates(mistakes, lookup, local_only)}
+    due_scopes = {lang for lang, _, _, _ in _due_candidates(dao, local_only)}
 
     return {
         "counts": {
@@ -220,6 +235,7 @@ def get_mistakes(
             "due_total": due_total,
             "ready_transfers": len(ready_transfers),
         },
+        "queue_scopes": {"mixed": sorted(wrong_scopes | due_scopes), "due": sorted(due_scopes)},
         "available_langs": sorted({r["lang"] for r in mistakes}),
         "wrong": {"items": wrong_items, "page": wrong_page, "pages": wrong_pages},
         "due": {"items": due_items, "page": due_page, "pages": due_pages},

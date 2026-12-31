@@ -182,11 +182,24 @@ def test_parameters_traceable_to_ddl_defaults(dao):
     assert defaults["ease"] == "2.0"
     assert defaults["review_streak"] == "0"
 
-    # 上限／下限常数也必须能从源码里逐字反查（不是"读现值等于现值"）
-    assert "min(max(interval + 1, int(interval * ease)), 30)" in src   # 乙案前进下界同笔溯源
-    assert "max(1.5, ease - 0.1)" in src
-    assert "max(1.5, ease - 0.2)" in src
-    assert "interval = 1" in src
+    # 上下界和扣减值由真实转移核对，不限制实现必须使用二进制乘减。
+    for key, iv, factor, passed, difficulty, want in [
+        ("cap", 24, 2.0, True, 3, (30, 2., 1)),
+        ("step", 1, 1.5, True, 3, (2, 1.5, 1)),
+        ("hard", 5, 1.6, True, 4, (8, 1.5, 1)),
+        ("loss", 11, 2., False, 2, (1, 1.8, 0)),
+        ("lower", 13, 1.6, False, 3, (1, 1.5, 0)),
+    ]:
+        dao.conn.execute(
+            "INSERT INTO review_state(lang,problem_id,interval_days,ease) VALUES (?,?,?,?)",
+            (LANG, key, iv, factor),
+        )
+        dao.update_review_state(LANG, key, passed, difficulty)
+        row = dao.conn.execute(
+            "SELECT interval_days,ease,review_streak FROM review_state WHERE lang=? AND problem_id=?",
+            (LANG, key),
+        ).fetchone()
+        assert tuple(row) == want
 
 
 def test_difficulty_gate_is_4_and_only_hard_items_lower_ease(dao):

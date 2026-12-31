@@ -5,19 +5,20 @@ tags: ["exists", "and"]
 statement: |
   找出**至少有一个学生分数 >=90** 的部门，输出 name 按 id 升序。
 
-  数据：HR 有 [Alice 92, Cathy 75]，Eng 有 [Bob 80]。
-  期望：HR（因为 Alice 92≥90），Eng 不出现。
+  HR 的 Alice 得了 92 分，Ops 的 David 正好 90 分，这两个部门都符合条件。Eng 没有达到 90 分的学生。
 starter_code: |
   -- SELECT name FROM departments d
   -- WHERE EXISTS (SELECT 1 FROM students s WHERE s.dept_id = d.id AND s.score >= 90)
+  -- ORDER BY d.id
 
 setup_sql: |
   CREATE TABLE departments (id INTEGER, name TEXT);
-  INSERT INTO departments VALUES (1,'HR'),(2,'Eng');
+  INSERT INTO departments VALUES (1,'HR'),(2,'Eng'),(3,'Ops');
   CREATE TABLE students (id INTEGER, name TEXT, dept_id INTEGER, score INTEGER);
-  INSERT INTO students VALUES (1,'Alice',1,92),(2,'Bob',2,80),(3,'Cathy',1,75);
+  INSERT INTO students VALUES (1,'Alice',1,92),(2,'Bob',2,80),(3,'Cathy',1,75),(4,'David',3,90);
 expected_rows:
   - ["HR"]
+  - ["Ops"]
 hints:
   - "EXISTS 子查询里加 AND s.score >= 90"
   - "关联条件 + 业务过滤"

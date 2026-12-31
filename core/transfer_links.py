@@ -4,8 +4,10 @@ import json
 import re
 import sqlite3
 from collections import Counter
-from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Optional
+
+from core.record_time import utc_key
 
 
 HISTORY_TABLES = ("attempts", "rubric_scores", "learning_events")
@@ -16,6 +18,7 @@ HISTORY_COLUMNS = {
     "rubric_scores": ("lang", "problem_id", "attempt_id", "dimension", "dimension_id",
                       "score", "comment", "prompt_version", "model", "ts"),
 }
+_NUMERIC_SCORE = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 def ensure_transfer_ids(conn: sqlite3.Connection):
@@ -53,26 +56,50 @@ def ensure_transfer_ids(conn: sqlite3.Connection):
             """)
 
 
-def _instant(value):
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
-    except (ValueError, OverflowError):
-        return None
+def _equal_json(left, right):
+    # JSON booleans are not numbers. An integral decimal and an integer may match.
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_equal_json(v, right[k]) for k, v in left.items())
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(_equal_json(x, y) for x, y in zip(left, right))
+    return left == right
+
+
+def _event_text(value):
+    """重新关联作答时保留 JSON 数字精度。字符串和对象键仍由标准库转义。"""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, dict):
+        return "{" + ", ".join(json.dumps(k, ensure_ascii=False) + ": " + _event_text(v)
+                              for k, v in value.items()) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(map(_event_text, value)) + "]"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _attempt_passed(value):
+    if isinstance(value, str) and value.strip() in ("0", "1"):
+        return int(value.strip())
+    return value
 
 
 def _same_value(key, old, new):
     if old == new:
         return True
     if key in ("ts", "created_at"):
-        return _instant(old) is not None and _instant(old) == _instant(new)
-    if key == "payload_json":
-        try:
-            return json.loads(old) == json.loads(new)
-        except (TypeError, ValueError):
-            return False
+        stamp = utc_key(old)
+        return stamp is not None and stamp == utc_key(new)
+    if key == "passed":
+        return _attempt_passed(old) == _attempt_passed(new)
+    if key == "score" and type(old) in (int, float) and isinstance(new, str):
+        text = new.strip(" \t\n\r\f\v")
+        if len(text) <= 128 and _NUMERIC_SCORE.fullmatch(text):
+            try:
+                return Decimal(str(old)) == Decimal(text)
+            except InvalidOperation:
+                return False
     return False
 
 
@@ -98,21 +125,28 @@ def history_repair(conn, table, existing, row, *, contradictory=False):
         conflict = ValueError(f"{table} 的迁移标识与已有记录内容冲突，请核对源文件")
         if key == "payload_json":
             try:
-                left, right = json.loads(old), json.loads(new)
-            except (TypeError, ValueError):
+                left = json.loads(old, parse_float=Decimal)
+                right = json.loads(new, parse_float=Decimal)
+            except (TypeError, ValueError, InvalidOperation):
                 raise conflict
+            if _equal_json(left, right):
+                continue
             if not all(isinstance(obj, dict) and "attempt_id" in obj for obj in (left, right)):
                 raise conflict
             old, new = left.pop("attempt_id"), right.pop("attempt_id")
-            if left != right:
+            if not _equal_json(left, right):
                 raise conflict
         elif key != "attempt_id":
             raise conflict
         if new is None:
             continue
-        if old is not None and (isinstance(old, int) and old < 0 or
-                                conn.execute("SELECT 1 FROM attempts WHERE id=?", (old,)).fetchone()):
-            raise conflict
+        if old is not None:
+            # Only an actual, now-missing SQLite row ID proves that a link is repairable.
+            previous = _positive_id(old)
+            if previous is None or previous > 2**63 - 1:
+                raise conflict
+            if conn.execute("SELECT 1 FROM attempts WHERE id=?", (previous,)).fetchone():
+                raise conflict
         repair = key
     return repair
 
@@ -121,6 +155,8 @@ def insert_history(conn, table, row, *, dedup, copy_parent=False, contradictory=
     """返回本地编号、是否新增、是否复制。老档不依据时间、答案或编号猜测重复。"""
     columns = HISTORY_COLUMNS[table]
     fields = ",".join(columns)
+    if table == "attempts":
+        row = {**row, "passed": _attempt_passed(row.get("passed"))}
     values = tuple(row.get(key) for key in columns)
     # 手工复制的作答及其整组子记录都需要新标识，包括此前未导入过的评分和事件。
     token = None if copy_parent else row.get("transfer_id")
@@ -220,7 +256,9 @@ class AttemptLinks:
         source = row
         if event:
             try:
-                source = json.loads(row.get("payload_json"))
+                source = json.loads(row.get("payload_json"), parse_float=Decimal)
+            except InvalidOperation as exc:
+                raise ValueError("事件中的数值超出可读取范围，请核对源文件") from exc
             except (TypeError, ValueError):
                 return row, False, False, False
         if not isinstance(source, dict) or source.get("attempt_id") is None:
@@ -231,6 +269,6 @@ class AttemptLinks:
             return row, False, position in self.copied, False
         rewritten = {**source, "attempt_id": target}
         if event:
-            rewritten = {**row, "payload_json": json.dumps(rewritten, ensure_ascii=False)}
+            rewritten = {**row, "payload_json": _event_text(rewritten)}
         contradictory = position is None and _positive_id(source["attempt_id"]) in self.by_source
         return rewritten, target is None, position in self.copied, contradictory

@@ -21,7 +21,7 @@ def test_parse_json_returns_none_on_no_required_fields():
     assert ai_gen._parse_json('{"foo": 1}') is None
 
 
-def test_generate_variant_uses_subprocess(monkeypatch):
+def test_generate_variant_uses_subprocess(monkeypatch, mock_ai_transport):
     captured = {}
 
     class FakeProc:

@@ -28,41 +28,44 @@ fit <- glm(leave ~ years, data = df, family = binomial)
 summary(fit)
 ```
 
-输出系数（log odds）：负系数表示 years 越长越不离职。
+输出系数在 log odds 尺度。此例工龄系数为负，表示工龄较长的员工在模型中的拟合离职胜算较低。
 
 ## 提取关键数字
 
 ```r
 coef(fit)                # 系数（log odds 尺度）
-exp(coef(fit))            # 转 odds ratio（OR）—— 业务可读
+exp(coef(fit)[["years"]]) # 工龄每增加一年对应的胜算比（OR）
 confint(fit)              # 置信区间
 predict(fit, type = "response")   # 预测概率（0-1）
 ```
 
-`exp(coef)` 给出 **OR**。例如 OR = 0.5 表示 x 每增加 1，离职胜算变为原来的一半。胜算是离职概率除以不离职概率。
+在这个 logit 模型中，斜率取指数得到 **OR**。例如 OR = 0.5 表示 x 每增加 1，在其他变量固定时，拟合离职胜算变为原来的一半。胜算是离职概率除以不离职概率。截距取指数得到预测变量位于基准值时的胜算。
 
 ## family 速查
 
 | 因变量 | family | 用途 |
 |---|---|---|
-| 0/1 二分类 | `binomial` | 离职/通过/购买 |
+| 0/1 二分类或分组成功/失败计数 | `binomial` | 离职/通过/购买 |
 | 计数（≥0 整数） | `poisson` | 缺勤次数、警告次数 |
-| 连续（正太） | `gaussian`（=lm） | 等价于 lm |
-| 比例（0-1 连续） | `quasibinomial` | 满意度评分 |
+| 连续（正态误差） | `gaussian`（恒等链接） | 与 lm 对应 |
+| 成功比例，允许额外离散 | `quasibinomial` | 例如各部门响应比例，已知分母时应保留 |
 
 ## 模型评估：AIC 与 deviance
 
 ```r
-AIC(fit)               # 越小越好（信息准则）
-fit$deviance           # 残差偏差（越小越好）
+AIC(fit)               # 同一响应和观测、兼容似然下，候选模型中越小越好
+fit$deviance           # 残差偏差：相对饱和模型衡量拟合差距
 fit$null.deviance       # 空模型偏差
 ```
 
-R² 在 GLM 不如 lm 直接——用 **McFadden's pseudo-R²**：
+带似然的模型可以用 **McFadden 伪 R²** 比较拟合模型与空模型。两者须基于相同观测、相同响应和兼容似然。以下空模型针对本例没有权重或 offset 的个体二项回归。
 
 ```r
-1 - fit$deviance / fit$null.deviance   # 0-1，越高越好
+null_fit <- glm(leave ~ 1, data = model.frame(fit), family = binomial)
+1 - as.numeric(logLik(fit)) / as.numeric(logLik(null_fit))
 ```
+
+当前数据每行是一个 0/1 结果，即 Bernoulli 观测。饱和模型的对数似然为零，因此本题也可用 `1 - fit$deviance / fit$null.deviance`。分组二项模型要区分二者。例如两组各 10 人，分别发生 4 和 6 次事件。按完整分组二项似然计算，McFadden 值约 0.1271，偏差比写法却得到 1。
 
 ## 多变量 + 类别预测变量
 

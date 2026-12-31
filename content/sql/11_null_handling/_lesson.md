@@ -16,7 +16,7 @@ SELECT NULL = 1;           -- NULL，不是 FALSE
 SELECT NULL <> 1;          -- NULL，不是 TRUE
 ```
 
-WHERE 子句把 NULL 当 false，所以：
+`WHERE` 只保留条件结果为真的行。条件结果是 `FALSE` 或 `NULL` 的行都会被过滤：
 
 ```sql
 WHERE col = NULL          -- 永远不匹配（即使 col 真的是 NULL）！
@@ -27,7 +27,7 @@ WHERE col IS NOT NULL
 ## 算术里的 NULL
 
 ```sql
-SELECT NULL + 1;       -- NULL（任何运算包含 NULL 结果是 NULL）
+SELECT NULL + 1;       -- 普通算术中的空值会传播，结果是 NULL
 SELECT 1 + 1;           -- 2
 ```
 
@@ -71,11 +71,13 @@ IFNULL(col, default)     -- 等价 COALESCE(col, default)
 NULLIF(score, 0)    -- score=0 时返回 NULL，否则返回 score
 ```
 
-防除零的常用招：
+想明确表示某个比值无法计算，可以把零分母转成空值：
 
 ```sql
-SELECT total / NULLIF(count, 0) FROM stats;  -- count=0 时结果是 NULL（避免除零错）
+SELECT total / NULLIF(count, 0) FROM stats;  -- count=0 时结果是 NULL
 ```
+
+SQLite 直接除以 0 也返回 `NULL`。`NULLIF` 在式子里写清了零分母的处理。两个整数相除会截断小数，例如 `5 / 2` 得 `2`。若要保留小数，可以用 `total * 1.0 / NULLIF(count, 0)`。
 
 ## NOT IN 和 NULL 灾难
 

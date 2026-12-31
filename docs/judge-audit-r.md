@@ -8,6 +8,15 @@ GLM 五题共用修订后的训练样例。旧数据的二分类结果由工龄�
 
 R 真机使用 Rscript，由课程运行器启动。等价复算使用 base R 或自带 nlme，同样通过 Rscript 执行，图形题的等价复算不能覆盖 ggplot2 接口。开放题为题面、提示与 rubric 的静态校核。
 
+## 教学解释修订
+
+- [线性模型讲解](../content/r/05_lm_anova/_lesson.md)和 [APA 示例](../content/r/06_mixed_apa/_lesson.md)沿用各自练习的原始数据。独立样本 t 题根据实际 p 值选择报告形式。题目仍要求输出 `t(8) = 5.46, p < .001`。
+- [GLM 讲解](../content/r/07_glm/_lesson.md)区分通用 McFadden 对数似然定义和本题个体 Bernoulli 数据可用的偏差比写法。AIC 比较使用相同响应和观测、兼容似然。固定样例答案仍是 13.10 和 0.18。
+- [生存分析讲解](../content/r/11_survival/_lesson.md)区分任职时长的业务校验与 R 右删失时间坐标。Cox 的 HR 是模型中的瞬时风险比，因果解释需要研究设计支持。
+- [中介讲解](../content/r/16_mediation/_lesson.md)及开放题分别考查直接、间接效应和不确定性。直接效应未达到显著阈值不能证明它为零。比较条件间接效应时，核对对比或适用的调节中介指数及其区间。开放题的等价表述按 rubric 静态校核。
+
+本次仅修订讲解、提示和部分开放题的推断口径。题目原有数值样例、运行题期望输出、模式和难度不变。
+
 ## 01_vectors_and_basics
 
 | 题目 | 期望输出或判分要点 | 验证 |
@@ -126,7 +135,7 @@ R 真机使用 Rscript，由课程运行器启动。等价复算使用 base R �
 |---|---|---|
 | [01_surv_obj](../content/r/11_survival/01_surv_obj.yaml) | `4`。提示用实际 Surv 对象的 status 列计数 | R 真机 |
 | [02_survfit_median](../content/r/11_survival/02_survfit_median.yaml) | `15`。修正为 Kaplan–Meier 平台中点 15。兼容 median 与 50% 标签 | R 真机 |
-| [03_logrank](../content/r/11_survival/03_logrank.yaml) | `0.94`。修正 p 值为 0.94，提示直接用卡方右尾概率 | R 真机 |
+| [03_logrank](../content/r/11_survival/03_logrank.yaml) | `0.94`。用卡方右尾概率。接受 `print(sprintf(...))` 显示的单个等值数，仍核对两位小数结果。 | R 真机 |
 | [04_cox_hr](../content/r/11_survival/04_cox_hr.yaml) | `0.11`。用 Cox 模型的系数指数复算。支持 years 标签 | R 真机 |
 | [05_cox_multivar](../content/r/11_survival/05_cox_multivar.yaml) | `2`。Cox 模型中两个系数 | R 真机 |
 

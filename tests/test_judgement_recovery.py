@@ -1,5 +1,6 @@
 """只用临时数据库、假点评和本地运行器验证练习结算。"""
 import sqlite3
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -32,6 +33,7 @@ def test_open_grade_failure_rolls_back_and_retry_skips_model(dao, monkeypatch):
                 "dimensions": [{"name": "正确性", "score": 92}]}
 
     monkeypatch.setattr(judge, "grade_open_answer", grade)
+    monkeypatch.setattr(judge, "ai_disabled", lambda: False)  # 只使用上面的评分桩，离线也要到达写库故障点。
     dao.conn.execute("""
         CREATE TRIGGER fail_rubric BEFORE INSERT ON rubric_scores
         BEGIN SELECT RAISE(ABORT, 'simulated disk failure'); END
@@ -43,10 +45,106 @@ def test_open_grade_failure_rolls_back_and_retry_skips_model(dao, monkeypatch):
     dao.conn.execute("DROP TRIGGER fail_rubric")
     saved = judge.save_judgement(result, dao)
     assert saved.pending_save is None and saved.passed
+    assert saved.open_grade["score"] == 92
     judge.save_judgement(saved, dao)
     assert len(calls) == 1
     for table in ("attempts", "problems_status", "review_state", "rubric_scores", "learning_events"):
         assert row_count(dao, table) == 1
+
+
+@pytest.mark.parametrize("legacy_client", [False, True])
+@pytest.mark.parametrize("same_answer_already_saved", [False, True])
+def test_pending_http_retry_after_a_new_attempt_reuses_the_original_row(
+        tmp_path, monkeypatch, legacy_client, same_answer_already_saved):
+    from fastapi.testclient import TestClient
+    from api.app import create_app
+
+    path = str(tmp_path / "pending-http.db")
+    monkeypatch.setenv("LS_PROGRESS_DB", path)
+    monkeypatch.setenv("LS_AI_OFFLINE", "1")
+    monkeypatch.delenv("PUBLIC_DEPLOY", raising=False)
+    monkeypatch.delenv("RUNNER_SECURITY_MODE", raising=False)
+    monkeypatch.setattr(judge._RUNNERS["python"], "run", lambda code, **kw: RunResult(True, code))
+    pid = "python/01_hello_and_vars/01_hello_world"
+    initial = {"lang": "python", "problem_id": pid, "code": "Hello, World!", "pause_ai": True}
+
+    with closing(ProgressDAO(path)) as db, TestClient(create_app()) as client:
+        with db.conn:
+            db.conn.execute("CREATE TRIGGER fail BEFORE INSERT ON attempts "
+                            "BEGIN SELECT RAISE(ABORT, 'simulated failure'); END")
+        response = client.post("/api/practice/judge", json=initial)
+        assert response.status_code == 200
+        pending = response.json()["pending_save"]
+        assert pending is not None
+        assert pending["recovery_id"]
+        if legacy_client:
+            pending.pop("recovery_id")
+        with db.conn:
+            db.conn.execute("DROP TRIGGER fail")
+        if same_answer_already_saved:
+            other = client.post("/api/practice/judge", json=initial).json()
+            assert other["passed"] and other["attempt_id"] is not None
+        elif not legacy_client:
+            with db.conn:
+                db.conn.execute("CREATE TRIGGER fail_receipt BEFORE INSERT ON submission_recovery_receipts "
+                                "BEGIN SELECT RAISE(ABORT, 'simulated receipt write failure'); END")
+            failed = client.post("/api/practice/save-pending", json=pending).json()
+            assert not failed["saved"] and db.total_attempts() == 0
+            assert row_count(db, "review_state") == 0 and row_count(db, "problems_status") == 0
+            with db.conn:
+                db.conn.execute("DROP TRIGGER fail_receipt")
+        first = client.post("/api/practice/save-pending", json=pending).json()
+        assert first["saved"] and first["replayed"] == same_answer_already_saved
+        assert first["history_only"] is False
+        if same_answer_already_saved:
+            assert first["attempt_id"] == other["attempt_id"]
+        latest = client.post("/api/practice/judge", json={**initial, "code": "wrong"}).json()
+        assert not latest["passed"]
+        before = db.conn.execute("SELECT * FROM review_state").fetchall()
+        events_before = db.event_count()
+
+        replay = client.post("/api/practice/save-pending", json=pending).json()
+        assert replay["saved"] and replay["replayed"]
+        assert replay["attempt_id"] == first["attempt_id"]
+        assert replay["history_only"] == first["history_only"]
+        assert db.total_attempts() == 2
+        assert db.event_count() == events_before
+        assert db.conn.execute("SELECT * FROM review_state").fetchall() == before
+        assert db.get_status("python", pid) == "wrong"
+        if not legacy_client:
+            wrong_receipt = client.post("/api/practice/save-pending", json={**pending, "code": "different"}).json()
+            assert not wrong_receipt["saved"] and wrong_receipt["attempt_id"] is None
+            assert db.total_attempts() == 2
+
+        # Even an identical clock tick and answer can be a new user submission.
+        monkeypatch.setattr(ProgressDAO, "submission_time", lambda self: pending["submitted_at"])
+        independent = client.post("/api/practice/judge", json=initial).json()
+        assert not independent["replayed"] and independent["attempt_id"] != first["attempt_id"]
+        assert db.total_attempts() == 3
+
+
+def test_pending_replay_preserves_the_first_history_only_result(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from api.app import create_app
+
+    path = str(tmp_path / "history-only.db")
+    monkeypatch.setenv("LS_PROGRESS_DB", path)
+    monkeypatch.delenv("PUBLIC_DEPLOY", raising=False)
+    monkeypatch.delenv("RUNNER_SECURITY_MODE", raising=False)
+    pid = "python/01_hello_and_vars/01_hello_world"
+    with closing(ProgressDAO(path)) as db, TestClient(create_app()) as client:
+        db.record_attempt_and_status("python", pid, "later wrong", False, "", update_review=True)
+        pending = {
+            "lang": "python", "pid": pid, "code": "earlier correct", "passed": True,
+            "submitted_at": db.conn.execute("SELECT datetime('now','-1 minute')").fetchone()[0],
+            "recovery_id": "a" * 32,
+        }
+        first = client.post("/api/practice/save-pending", json=pending).json()
+        assert first["saved"] and first["history_only"] and not first["replayed"]
+
+        replay = client.post("/api/practice/save-pending", json=pending).json()
+        assert replay == {**first, "replayed": True}
+        assert db.total_attempts() == 2 and db.get_status("python", pid) == "wrong"
 
 
 def test_simultaneous_submits_leave_one_attempt_and_review(tmp_path, monkeypatch):
@@ -58,6 +156,7 @@ def test_simultaneous_submits_leave_one_attempt_and_review(tmp_path, monkeypatch
         return "ok"
 
     monkeypatch.setattr(judge, "review", review)
+    monkeypatch.setattr(judge, "ai_disabled", lambda: False)  # 确保两次提交都经过上面的同步屏障。
     monkeypatch.setattr(judge._RUNNERS["python"], "run", lambda *a, **kw: RunResult(True, "42"))
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:

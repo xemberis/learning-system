@@ -1,9 +1,10 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { diffLines } from 'diff';
 import {
   ArrowLeft,
+  ArrowRight,
   Play,
   TerminalSquare,
   RotateCcw,
@@ -16,6 +17,7 @@ import {
   ThumbsUp,
   ThumbsDown,
   Send,
+  Loader2,
   Trash2,
   Undo2,
   ChevronRight,
@@ -39,6 +41,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError, problemUrl } from '../lib/api';
 import { invalidateLearningCaches, useCachedQuery } from '../lib/cache';
+import { useDialogA11y } from '../lib/useDialogA11y';
 import { useApp } from '../context/AppContext';
 import { CourseBadge } from '../components/BrandIcons';
 import { MarkdownView } from '../components/MarkdownView';
@@ -87,6 +90,7 @@ interface ProblemDetailData {
     sql_tables?: SqlTableSchema[];
     sample_stdin?: string | null;
     multi_row_sql: boolean;
+    sql_requires_order: boolean;
     hints: string[];
     judge_mode: 'run' | 'ai_open' | 'self_check';
     rubric: string | null;
@@ -121,6 +125,13 @@ interface HistoryRow {
   id: number;
   ts: string;
   passed: boolean;
+}
+
+interface ChatItem {
+  id: string;
+  role: 'user' | 'ai';
+  text: string;
+  error?: boolean;
 }
 
 const CONFIDENCE_PILLS = [
@@ -178,6 +189,8 @@ export function PracticePage() {
   // Slide-over Problem Drawer
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerQuery, setDrawerQuery] = useState('');
+  const drawerRef = useRef<HTMLDivElement | null>(null);
+  useDialogA11y(drawerOpen, drawerRef, setDrawerOpen);
 
   // Font size persisted in localStorage
   const [fontSize, setFontSize] = useState<number>(() => {
@@ -238,12 +251,54 @@ export function PracticePage() {
   const [showDiff, setShowDiff] = useState(true);
 
   // Chat state
-  const [chatHistory, setChatHistory] = useState<Array<{ role: 'user' | 'ai'; text: string }>>([]);
+  const [chatHistory, setChatHistory] = useState<ChatItem[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [chatBusy, setChatBusy] = useState(false);
+  const [chatSlowWait, setChatSlowWait] = useState(false);
+  const [chatUnread, setChatUnread] = useState(false);
+  const chatReqSeqRef = useRef(0);
+  const chatIdRef = useRef(1);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const rightTabRef = useRef(rightTab);
+
+  useEffect(() => {
+    rightTabRef.current = rightTab;
+    if (rightTab === 'chat') {
+      setChatUnread(false);
+    }
+  }, [rightTab]);
+
+  useEffect(() => {
+    if (!chatBusy) {
+      setChatSlowWait(false);
+      return;
+    }
+    const timer = setTimeout(() => setChatSlowWait(true), 5000);
+    return () => {
+      clearTimeout(timer);
+      setChatSlowWait(false);
+    };
+  }, [chatBusy]);
+
+  useEffect(() => {
+    if (rightTab !== 'chat') return;
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const raf = requestAnimationFrame(() => {
+      el.scrollTo({
+        top: el.scrollHeight,
+        behavior: prefersReduced ? 'auto' : 'smooth',
+      });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [rightTab, chatHistory.length, chatBusy, chatSlowWait]);
 
   // Review skip popover
   const [skipOpen, setSkipOpen] = useState(false);
+  const skipRef = useRef<HTMLDivElement | null>(null);
   const [nextReview, setNextReview] = useState<{
     lang: string;
     topic_slug: string;
@@ -260,12 +315,12 @@ export function PracticePage() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Keyboard shortcuts: Esc closes drawer/zen; Z toggles Zen mode outside editor
+  // Page shortcuts only run when no modal drawer is handling the keyboard.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (drawerOpen) {
-          setDrawerOpen(false);
+        if (skipOpen) {
+          setSkipOpen(false);
           return;
         }
         if (zenMode) {
@@ -287,7 +342,18 @@ export function PracticePage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen, zenMode, setZenMode]);
+  }, [skipOpen, zenMode, setZenMode]);
+
+  useEffect(() => {
+    if (!skipOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (skipRef.current && !skipRef.current.contains(e.target as Node)) {
+        setSkipOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    return () => window.removeEventListener('mousedown', onPointerDown);
+  }, [skipOpen]);
 
   // Bind problem + recover local autosave draft if present
   useEffect(() => {
@@ -326,7 +392,12 @@ export function PracticePage() {
     setConfidence('unknown');
     setUndoBackup(null);
     setActionError('');
+    chatReqSeqRef.current += 1;
     setChatHistory([]);
+    setChatInput('');
+    setChatBusy(false);
+    setChatSlowWait(false);
+    setChatUnread(false);
     setNextReview(null);
     setLeftTab(searchParams.get('open_lesson') === '1' ? 'lesson' : 'statement');
     setLessonOpened(searchParams.get('open_lesson') === '1');
@@ -334,23 +405,61 @@ export function PracticePage() {
     openedAtRef.current = Date.now();
   }, [detail, lang, problemId, searchParams]);
 
-  // Debounced 400ms localStorage autosave (never lose work on accidental refresh/tab switch!)
-  useEffect(() => {
+  // Only edits create pending writes. Binding a different problem or refreshing
+  // its metadata must never enqueue the previous editor contents.
+  const draftVisit = useRef(0);
+  const draftRevision = useRef(0);
+  const pendingDraft = useRef<{ key: string; value: string | null; timer: number } | null>(null);
+  const flushDraft = useCallback(() => {
+    const pending = pendingDraft.current;
+    if (!pending) return;
+    window.clearTimeout(pending.timer);
+    pendingDraft.current = null;
+    try {
+      if (pending.value === null) localStorage.removeItem(pending.key);
+      else localStorage.setItem(pending.key, pending.value);
+    } catch {
+      /* Storage may be unavailable. */
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    setJudging(false);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushDraft();
+    };
+    window.addEventListener('pagehide', flushDraft);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      draftVisit.current++;
+      window.removeEventListener('pagehide', flushDraft);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flushDraft();
+    };
+  }, [lang, problemId, flushDraft]);
+
+  const editCode = (value: string) => {
+    if (value === code) return;
+    setCode(value);
     if (!detail || variant || detail.problem.id !== problemId) return;
-    const timer = setTimeout(() => {
-      try {
-        const key = autosaveKey(lang, problemId);
-        if (code && code !== (detail.problem.starter_code || '')) {
-          localStorage.setItem(key, code);
-        } else {
-          localStorage.removeItem(key);
-        }
-      } catch {
-        /* ignore quota errors */
-      }
-    }, 400);
-    return () => clearTimeout(timer);
-  }, [code, detail, variant, lang, problemId]);
+    draftRevision.current++;
+    if (pendingDraft.current) window.clearTimeout(pendingDraft.current.timer);
+    pendingDraft.current = {
+      key: autosaveKey(lang, problemId),
+      value: value && value !== (detail.problem.starter_code || '') ? value : null,
+      timer: window.setTimeout(flushDraft, 400),
+    };
+  };
+
+  const clearAutosave = useCallback(() => {
+    if (pendingDraft.current) window.clearTimeout(pendingDraft.current.timer);
+    pendingDraft.current = null;
+    try {
+      localStorage.removeItem(autosaveKey(lang, problemId));
+    } catch {
+      /* Storage may be unavailable. */
+    }
+  }, [lang, problemId]);
 
   const loadHistory = useCallback(async () => {
     if (!detail || bootstrap?.public_deploy) return;
@@ -399,7 +508,7 @@ export function PracticePage() {
         judge_mode: detail?.problem.judge_mode || 'run',
         setup_sql: detail?.problem.setup_sql || null,
         sql_tables: detail?.problem.sql_tables || [],
-        multi_row_sql: detail?.problem.multi_row_sql || false,
+        sql_requires_order: variant.sql_requires_order === true,
       }
     : detail?.problem;
 
@@ -433,10 +542,41 @@ export function PracticePage() {
     }
   }, [detail, activeProblem, isOpen, running, bootstrap?.public_deploy, lang, problemId, code, showStdinBox, customStdin, variant]);
 
+  const fetchNextReview = useCallback(async () => {
+    if (!reviewQueue) return null;
+    const qs = new URLSearchParams({
+      queue: reviewQueue,
+      current_lang: lang,
+      current_pid: problemId,
+      pause_ai: String(pauseAi),
+    });
+    if (reviewScope) qs.set('scope', reviewScope);
+    if (reviewLane) qs.set('lane', reviewLane);
+    if (reviewTopic) qs.set('topic_slug', reviewTopic);
+    if (reviewQuery) qs.set('query', reviewQuery);
+    const { next } = await api.get<{ next: typeof nextReview }>(`/api/mistakes/next?${qs.toString()}`);
+    return next;
+  }, [lang, problemId, pauseAi, reviewQueue, reviewScope, reviewLane, reviewTopic, reviewQuery]);
+
+  const reviewUrl = useCallback((item: NonNullable<typeof nextReview>) => problemUrl(item.lang, item.problem_id, {
+    queue: reviewQueue || undefined,
+    scope: reviewScope,
+    lane: item.lane,
+    topic: reviewTopic,
+    q: reviewQuery || undefined,
+  }), [reviewQueue, reviewScope, reviewTopic, reviewQuery]);
+
+  const getReviewContinuation = useCallback(async () => {
+    const item = await fetchNextReview();
+    return item ? { title: item.title, href: reviewUrl(item) } : null;
+  }, [fetchNextReview, reviewUrl]);
+
   // Official Submit & Judge
   const handleJudge = useCallback(async () => {
-    if (!detail || !activeProblem || judging) return;
+    if (!detail || detail.problem.id !== problemId || !activeProblem || judging) return;
     if (pauseAi && isOpen) return;
+    const visit = draftVisit.current;
+    const revision = draftRevision.current;
     setJudging(true);
     setRightTab('result');
     setActiveOutputMode('judge');
@@ -458,6 +598,14 @@ export function PracticePage() {
         lesson_opened: lessonOpened,
         is_review_queue: Boolean(reviewQueue),
       });
+      // Persist and refresh the submitted attempt even if its page is gone.
+      if (res.pending_save) {
+        rememberPending({ ...res.pending_save, title: activeProblem.title });
+      }
+      invalidateLearningCaches();
+      refreshBootstrap();
+      if (visit !== draftVisit.current) return;
+
       setResult(res);
       if (!res.passed && res.error_line) {
         setActiveErrorLine(res.error_line);
@@ -465,40 +613,28 @@ export function PracticePage() {
       if (!res.retryable) {
         setSubmittedCode(code);
       }
-      if (res.passed && !variant) {
-        try {
-          localStorage.removeItem(autosaveKey(lang, problemId));
-        } catch {
-          /* ignore */
+      if (res.pending_save) {
+        toast('判定已完成，进度待补存', 'info');
+      } else if (res.history_only) {
+        toast('判定已记入作答历史，当前进度未变', 'info');
+      } else if (res.passed && !variant) {
+        if (revision === draftRevision.current) {
+          clearAutosave();
+          setAutoRecovered(false);
         }
-        setAutoRecovered(false);
         toast('通过！进度已保存', 'success');
       }
-      if (res.pending_save) {
-        rememberPending({ ...res.pending_save, title: activeProblem.title });
-      }
-      invalidateLearningCaches();
-      refreshBootstrap();
-      if (res.passed && reviewQueue && !variant) {
-        const qs = new URLSearchParams({
-          queue: reviewQueue,
-          current_lang: lang,
-          current_pid: problemId,
-          pause_ai: String(pauseAi),
-        });
-        if (reviewScope) qs.set('scope', reviewScope);
-        if (reviewLane) qs.set('lane', reviewLane);
-        if (reviewTopic) qs.set('topic_slug', reviewTopic);
-        if (reviewQuery) qs.set('query', reviewQuery);
-        api
-          .get<{ next: typeof nextReview }>(`/api/mistakes/next?${qs.toString()}`)
-          .then((r) => setNextReview(r.next))
+      if (res.passed && reviewQueue && !variant && !res.pending_save && !res.history_only) {
+        fetchNextReview()
+          .then((next) => {
+            if (visit === draftVisit.current) setNextReview(next);
+          })
           .catch(() => {});
       }
     } catch (e) {
-      setActionError(e instanceof Error ? e.message : '判题请求失败');
+      if (visit === draftVisit.current) setActionError(e instanceof Error ? e.message : '判题请求失败');
     } finally {
-      setJudging(false);
+      if (visit === draftVisit.current) setJudging(false);
     }
   }, [
     detail,
@@ -514,17 +650,16 @@ export function PracticePage() {
     unlockedHints,
     lessonOpened,
     reviewQueue,
-    reviewScope,
-    reviewLane,
-    reviewTopic,
-    reviewQuery,
+    fetchNextReview,
+    clearAutosave,
     rememberPending,
     refreshBootstrap,
     toast,
   ]);
 
   const handleSaveDraft = useCallback(async () => {
-    if (!detail || variant || bootstrap?.public_deploy || !code.trim()) return;
+    if (!detail || detail.problem.id !== problemId || variant || bootstrap?.public_deploy || !code.trim()) return;
+    const visit = draftVisit.current;
     try {
       const res = await api.post<{ saved_at: string }>('/api/practice/draft', {
         lang,
@@ -532,27 +667,30 @@ export function PracticePage() {
         code,
         expected_code: draftInfo ? draftInfo.code : null,
       });
-      setDraftInfo({ code, saved_at: res.saved_at });
       invalidateLearningCaches();
+      if (visit !== draftVisit.current) return;
+      setDraftInfo({ code, saved_at: res.saved_at });
       toast('持久草稿已保存到本机', 'success');
     } catch (e) {
-      toast(e instanceof ApiError ? e.detail : '保存草稿失败', 'error');
+      if (visit === draftVisit.current) toast(e instanceof ApiError ? e.detail : '保存草稿失败', 'error');
     }
   }, [detail, variant, bootstrap?.public_deploy, code, lang, problemId, draftInfo, toast]);
 
   const handleDeleteDraft = async () => {
-    if (!draftInfo) return;
+    if (!draftInfo || detail?.problem.id !== problemId) return;
+    const visit = draftVisit.current;
     try {
       await api.del('/api/practice/draft', {
         lang,
         problem_id: problemId,
         expected_code: draftInfo.code,
       });
-      setDraftInfo(null);
       invalidateLearningCaches();
+      if (visit !== draftVisit.current) return;
+      setDraftInfo(null);
       toast('已删除本机草稿（编辑区内容保留）', 'info');
     } catch (e) {
-      toast(e instanceof ApiError ? e.detail : '删除草稿失败', 'error');
+      if (visit === draftVisit.current) toast(e instanceof ApiError ? e.detail : '删除草稿失败', 'error');
     }
   };
 
@@ -563,10 +701,9 @@ export function PracticePage() {
     setActiveOutputMode(null);
     setActiveErrorLine(null);
     setAutoRecovered(false);
-    try {
-      localStorage.removeItem(autosaveKey(lang, problemId));
-    } catch {
-      /* ignore */
+    if (!variant) {
+      draftRevision.current++;
+      clearAutosave();
     }
     toast('已重置为初始模板', 'info');
   };
@@ -622,8 +759,14 @@ export function PracticePage() {
   const handleChatSend = async () => {
     if (!detail || !chatInput.trim() || chatBusy || pauseAi) return;
     const q = chatInput.trim();
+    const priorHistory = chatHistory
+      .filter((m) => !m.error)
+      .map(({ role, text }) => ({ role, text }));
+    const userMsg: ChatItem = { id: `u-${chatIdRef.current++}`, role: 'user', text: q };
+    setChatHistory((prev) => [...prev, userMsg]);
     setChatInput('');
     setChatBusy(true);
+    const reqSeq = ++chatReqSeqRef.current;
     try {
       const mode = result ? 'post_submit' : leftTab === 'lesson' ? 'lesson' : 'pre_submit';
       const res = await api.post<{ reply: string }>('/api/practice/chat', {
@@ -636,18 +779,32 @@ export function PracticePage() {
         initial_review: result?.ai_feedback || '',
         stdout: result?.stdout || runRes?.stdout || '',
         stderr: result?.stderr || runRes?.stderr || '',
-        history: chatHistory,
+        history: priorHistory,
         question: q,
       });
-      setChatHistory((prev) => [...prev, { role: 'user', text: q }, { role: 'ai', text: res.reply }]);
+      if (chatReqSeqRef.current !== reqSeq) return;
+      setChatHistory((prev) => [...prev, { id: `a-${chatIdRef.current++}`, role: 'ai', text: res.reply }]);
+      if (rightTabRef.current !== 'chat') {
+        setChatUnread(true);
+      }
     } catch (e) {
+      if (chatReqSeqRef.current !== reqSeq) return;
       setChatHistory((prev) => [
         ...prev,
-        { role: 'user', text: q },
-        { role: 'ai', text: e instanceof Error ? e.message : 'AI 暂时不可用，请稍后再问。' },
+        {
+          id: `e-${chatIdRef.current++}`,
+          role: 'ai',
+          text: e instanceof Error ? e.message : 'AI 暂时不可用，请稍后再问。',
+          error: true,
+        },
       ]);
+      if (rightTabRef.current !== 'chat') {
+        setChatUnread(true);
+      }
     } finally {
-      setChatBusy(false);
+      if (chatReqSeqRef.current === reqSeq) {
+        setChatBusy(false);
+      }
     }
   };
 
@@ -716,19 +873,15 @@ export function PracticePage() {
 
   const goNextProblem = useCallback(() => {
     if (nextReview) {
-      navigate(
-        problemUrl(nextReview.lang, nextReview.problem_id, {
-          queue: reviewQueue || undefined,
-          scope: reviewScope,
-          lane: nextReview.lane,
-          topic: reviewTopic,
-          q: reviewQuery || undefined,
-        }),
-      );
+      navigate(reviewUrl(nextReview));
     } else if (nextTopicProblem) {
-      navigate(problemUrl(lang, nextTopicProblem.id));
+      const pathReturn =
+        returnTo === 'path_detail' && pathId
+          ? { return_to: returnTo, path: pathId, milestone: milestoneId }
+          : undefined;
+      navigate(problemUrl(lang, nextTopicProblem.id, pathReturn));
     }
-  }, [nextReview, nextTopicProblem, navigate, lang, reviewQueue, reviewScope, reviewTopic, reviewQuery]);
+  }, [nextReview, nextTopicProblem, navigate, lang, reviewUrl, returnTo, pathId, milestoneId]);
 
   // Alt+Right shortcut to advance to next problem after passing
   useEffect(() => {
@@ -746,7 +899,7 @@ export function PracticePage() {
   if (loading && !detail) return <PracticeSkeleton />;
   if ((loadError || actionError) && !detail) {
     return (
-      <div className="rounded-2xl border border-[#F2C7CC] bg-[#FFF5F5] p-5 text-sm text-[#9D2E3C]">
+      <div className="rounded-xl border border-[#F2C7CC] bg-[#FFF5F5] p-5 text-sm text-[#9D2E3C]">
         {loadError || actionError}
       </div>
     );
@@ -758,9 +911,9 @@ export function PracticePage() {
   const sqlTables = activeProblem.sql_tables || [];
 
   const leftPaneContent = (
-    <div className="studio-card flex h-full flex-col overflow-hidden rounded-2xl">
-      <div className="flex shrink-0 items-center justify-between border-b border-[#122B24]/8 px-2.5 pt-1.5" role="tablist">
-        <div className="flex gap-1">
+    <div className="studio-card flex h-full flex-col overflow-hidden rounded-xl">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#102821]/8 px-2.5 pt-1.5">
+        <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto" role="tablist">
           {[
             { id: 'statement', label: '题面', icon: FileText },
             { id: 'lesson', label: '知识点讲解', icon: BookOpen },
@@ -781,13 +934,13 @@ export function PracticePage() {
                   setLeftTab(t.id as typeof leftTab);
                   if (t.id === 'lesson') setLessonOpened(true);
                 }}
-                className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
+                className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
                   leftTab === t.id
-                    ? 'border-[#1F6852] text-[#154A3A]'
-                    : 'border-transparent text-[#657975] hover:text-[#152522]'
+                    ? 'border-[#1F6852] text-[#144435]'
+                    : 'border-transparent text-[#536863] hover:text-[#13221F]'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
+                <Icon className="h-3.5 w-3.5 shrink-0" />
                 {t.label}
               </button>
             );
@@ -802,7 +955,7 @@ export function PracticePage() {
               setResult(null);
               setRunRes(null);
             }}
-            className="mr-1 rounded-lg bg-[#FFF8E8] px-2.5 py-1 text-[11px] font-semibold text-[#7A4D0B] hover:bg-[#FCEEC9]"
+            className="mr-1 shrink-0 rounded-lg bg-[#FFF8E8] px-2.5 py-1 text-[11px] font-semibold text-[#7A4D0B] transition-colors hover:bg-[#FCEEC9]"
           >
             回到原题
           </button>
@@ -813,13 +966,15 @@ export function PracticePage() {
         {leftTab === 'statement' && (
           <div className="space-y-4">
             {variant && (
-              <div className="rounded-xl border border-[#F0D7A2] bg-[#FFF8E8] px-3.5 py-2 text-xs text-[#7A4D0B]">
+              <div className="rounded-lg border border-[#EAD29B] bg-[#FFF8E8] px-3.5 py-2 text-xs text-[#7A4D0B]">
                 <strong>AI 变式题</strong> · 基于原题改编，用于检验迁移，不计入原题进度。
               </div>
             )}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h1 className="text-lg font-bold tracking-tight text-[#152522]">{activeProblem.title}</h1>
-              <span className="rounded-full bg-[#F2F5F3] px-2.5 py-0.5 text-[11px] font-semibold text-[#435753] tabular-nums">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <h1 className="min-w-0 flex-1 break-words text-lg font-bold tracking-tight text-[#13221F]">
+                {activeProblem.title}
+              </h1>
+              <span className="shrink-0 rounded-full bg-[#F0F4F2] px-2.5 py-0.5 text-[11px] font-semibold text-[#3B504B] tabular-nums">
                 难度 {detail.problem.difficulty}/5
               </span>
             </div>
@@ -829,7 +984,7 @@ export function PracticePage() {
                 <div className="font-bold text-[#7A4D0B]">
                   停下来做 10 秒定位（本题连续未通过 {consecFails} 次）
                 </div>
-                <p className="mt-1 text-[#657975]">
+                <p className="mt-1 text-[#536863]">
                   先分辨卡点类型，再自主决定下一步（不限制继续尝试）：
                 </p>
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -839,9 +994,10 @@ export function PracticePage() {
                       setLeftTab('lesson');
                       setLessonOpened(true);
                     }}
-                    className="rounded-lg border border-[#122B24]/15 bg-white px-2.5 py-1 font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                    className="btn-tactile inline-flex items-center gap-1 rounded-lg border border-[#102821]/15 bg-white px-2.5 py-1 font-semibold text-[#144435] hover:bg-[#EAF4EE]"
                   >
-                    概念还不稳 → 看讲义
+                    <span>概念还不稳 · 看讲义</span>
+                    <ArrowRight className="h-3 w-3 shrink-0" />
                   </button>
                   <button
                     type="button"
@@ -849,9 +1005,10 @@ export function PracticePage() {
                       setLeftTab('hints');
                       if (unlockedHints === 0 && activeProblem.hints.length > 0) setUnlockedHints(1);
                     }}
-                    className="rounded-lg border border-[#122B24]/15 bg-white px-2.5 py-1 font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                    className="btn-tactile inline-flex items-center gap-1 rounded-lg border border-[#102821]/15 bg-white px-2.5 py-1 font-semibold text-[#144435] hover:bg-[#EAF4EE]"
                   >
-                    边界/格式不明确 → 看分步提示
+                    <span>边界/格式不明确 · 看分步提示</span>
+                    <ArrowRight className="h-3 w-3 shrink-0" />
                   </button>
                 </div>
               </div>
@@ -861,18 +1018,19 @@ export function PracticePage() {
 
             {/* DataLemur/LeetCode-style SQL Schema Quick-Reference Pills */}
             {sqlTables.length > 0 && (
-              <div className="rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] p-3.5 space-y-2">
+              <div className="rounded-xl border border-[#102821]/10 bg-[#F8FAF9] p-3.5 space-y-2">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-bold text-[#154A3A]">
+                  <span className="inline-flex items-center gap-1.5 font-bold text-[#144435]">
                     <Database className="h-3.5 w-3.5 text-[#1F6852]" />
                     数据表与字段速查
                   </span>
                   <button
                     type="button"
                     onClick={() => setLeftTab('hints')}
-                    className="text-[11px] font-semibold text-[#1F6852] hover:underline"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1F6852] hover:underline"
                   >
-                    查看完整建表数据 →
+                    <span>查看完整建表数据</span>
+                    <ArrowRight className="h-3 w-3 shrink-0" />
                   </button>
                 </div>
                 <div className="space-y-2">
@@ -884,7 +1042,7 @@ export function PracticePage() {
                       {tb.columns.map((c) => (
                         <span
                           key={c}
-                          className="rounded-md border border-[#122B24]/10 bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#435753]"
+                          className="rounded-md border border-[#102821]/10 bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#435753]"
                         >
                           {c}
                         </span>
@@ -895,9 +1053,9 @@ export function PracticePage() {
               </div>
             )}
 
-            {activeProblem.multi_row_sql && (
-              <div className="rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] px-3.5 py-2 text-xs text-[#657975]">
-                本题返回多行，请在最外层查询使用 <code>ORDER BY</code> 指定题目要求的顺序。
+            {activeProblem.sql_requires_order && (
+              <div className="rounded-xl border border-[#102821]/10 bg-[#F8FAF9] px-3.5 py-2 text-xs text-[#536863]">
+                请在最外层查询使用 <code>ORDER BY</code> 指定题目要求的顺序。
               </div>
             )}
           </div>
@@ -907,14 +1065,15 @@ export function PracticePage() {
           <div className="space-y-4">
             <MarkdownView content={detail.topic.lesson_md || '（本节暂无讲解）'} />
             {!pauseAi && (
-              <div className="border-t border-[#122B24]/8 pt-3">
+              <div className="border-t border-[#102821]/8 pt-3">
                 <button
                   type="button"
                   onClick={() => setRightTab('chat')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#1F6852]/30 bg-[#EAF4EE]/60 px-3.5 py-2 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                  className="btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-[#1F6852]/30 bg-[#EAF4EE]/60 px-3.5 py-2 text-xs font-semibold text-[#144435] hover:bg-[#EAF4EE]"
                 >
                   <MessageSquare className="h-3.5 w-3.5" />
-                  对这节讲义有疑问？在右侧「AI 答疑」提问 →
+                  <span>对这节讲义有疑问？在右侧「AI 答疑」提问</span>
+                  <ArrowRight className="h-3.5 w-3.5 shrink-0" />
                 </button>
               </div>
             )}
@@ -925,7 +1084,7 @@ export function PracticePage() {
           <div className="space-y-5">
             {activeProblem.setup_sql && (
               <div>
-                <div className="mb-2 text-xs font-bold text-[#154A3A]">SQL 建表与示例数据</div>
+                <div className="mb-2 text-xs font-bold text-[#144435]">SQL 建表与示例数据</div>
                 <pre className="custom-scroll max-h-64 overflow-auto rounded-xl bg-[#101917] p-3 text-xs text-[#E4EFEA]">
                   <code>{activeProblem.setup_sql}</code>
                 </pre>
@@ -933,14 +1092,14 @@ export function PracticePage() {
             )}
 
             <div className="space-y-2.5">
-              <div className="text-xs font-bold text-[#154A3A]">渐进式提示（逐条解锁，避免一次剧透）</div>
+              <div className="text-xs font-bold text-[#144435]">渐进式提示（逐条解锁，避免一次剧透）</div>
               {activeProblem.hints.length === 0 ? (
-                <p className="text-xs text-[#657975]">本题暂无提示。</p>
+                <p className="text-xs text-[#536863]">本题暂无提示。</p>
               ) : (
                 <>
                   {activeProblem.hints.slice(0, unlockedHints).map((h, i) => (
-                    <div key={i} className="rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] p-3 text-sm">
-                      <strong className="text-[#154A3A]">提示 {i + 1}：</strong>
+                    <div key={i} className="rounded-xl border border-[#102821]/10 bg-[#F8FAF9] p-3 text-sm">
+                      <strong className="text-[#144435]">提示 {i + 1}：</strong>
                       {h}
                     </div>
                   ))}
@@ -948,7 +1107,7 @@ export function PracticePage() {
                     <button
                       type="button"
                       onClick={() => setUnlockedHints((n) => n + 1)}
-                      className="rounded-xl border border-[#1F6852]/40 bg-white px-3.5 py-2 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                      className="rounded-xl border border-[#1F6852]/40 bg-white px-3.5 py-2 text-xs font-semibold text-[#144435] hover:bg-[#EAF4EE]"
                     >
                       解锁第 {unlockedHints + 1} 条提示（共 {activeProblem.hints.length} 条）
                     </button>
@@ -958,16 +1117,20 @@ export function PracticePage() {
             </div>
 
             {!pauseAi && (
-              <div className="border-t border-[#122B24]/8 pt-4">
-                <div className="mb-2 text-xs font-bold text-[#154A3A]">同构迁移练习</div>
+              <div className="border-t border-[#102821]/8 pt-4">
+                <div className="mb-2 text-xs font-bold text-[#144435]">同构迁移练习</div>
                 <button
                   type="button"
                   disabled={variantBusy}
                   onClick={handleGenerateVariant}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#122B24]/12 bg-white px-3.5 py-2 text-xs font-semibold text-[#152522] hover:bg-[#EAF4EE] disabled:opacity-50"
+                  className="btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-[#102821]/12 bg-white px-3.5 py-2 text-xs font-semibold text-[#13221F] hover:bg-[#EAF4EE] disabled:opacity-50"
                 >
-                  <Sparkles className="h-3.5 w-3.5 text-[#1F6852]" />
-                  {variantBusy ? 'AI 正在出变式题…' : '生成一道 AI 变式题'}
+                  {variantBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1F6852]" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 text-[#1F6852]" aria-hidden="true" />
+                  )}
+                  <span>{variantBusy ? 'AI 正在出变式题…' : '生成一道 AI 变式题'}</span>
                 </button>
               </div>
             )}
@@ -978,12 +1141,12 @@ export function PracticePage() {
   );
 
   const rightTopEditor = (
-    <div className="studio-card flex h-full flex-col overflow-hidden rounded-2xl">
+    <div className="studio-card flex h-full flex-col overflow-hidden rounded-xl">
       {/* Editor Toolbar */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#122B24]/8 px-3.5 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#102821]/8 px-3.5 py-2">
         <div className="flex items-center gap-2">
           <CourseBadge lang={lang} size="xs" />
-          <span className="text-xs font-bold text-[#152522]">
+          <span className="text-xs font-bold text-[#13221F]">
             {isOpen ? '你的开放题回答' : `${detail.lang_meta.name} 编辑器`}
           </span>
           {pauseAi && (
@@ -992,7 +1155,7 @@ export function PracticePage() {
             </span>
           )}
           {autoRecovered && (
-            <span className="rounded-full bg-[#EAF4EE] px-2 py-0.5 text-[10.5px] font-semibold text-[#154A3A]">
+            <span className="rounded-full bg-[#EAF4EE] px-2 py-0.5 text-[10.5px] font-semibold text-[#144435]">
               已恢复本地暂存
             </span>
           )}
@@ -1006,14 +1169,14 @@ export function PracticePage() {
                 onClick={() => setShowStdinBox((v) => !v)}
                 className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold transition-colors ${
                   showStdinBox
-                    ? 'border-[#1F6852] bg-[#EAF4EE] text-[#154A3A]'
-                    : 'border-[#122B24]/10 bg-[#F9FBFA] text-[#657975] hover:text-[#152522]'
+                    ? 'border-[#1F6852] bg-[#EAF4EE] text-[#144435]'
+                    : 'border-[#102821]/10 bg-[#F8FAF9] text-[#536863] hover:text-[#13221F]'
                 }`}
               >
                 自定义输入
               </button>
             )}
-            <div className="inline-flex items-center rounded-lg border border-[#122B24]/10 bg-[#F9FBFA] p-0.5 text-[11px]">
+            <div className="inline-flex items-center rounded-lg border border-[#102821]/10 bg-[#F8FAF9] p-0.5 text-[11px]">
               <button
                 type="button"
                 onClick={() => setFontSize((s) => Math.max(12, s - 1))}
@@ -1023,7 +1186,7 @@ export function PracticePage() {
               >
                 A-
               </button>
-              <span className="px-1 font-mono text-[10px] text-[#657975] tabular-nums">{fontSize}</span>
+              <span className="px-1 font-mono text-[10px] text-[#536863] tabular-nums">{fontSize}</span>
               <button
                 type="button"
                 onClick={() => setFontSize((s) => Math.min(18, s + 1))}
@@ -1039,7 +1202,7 @@ export function PracticePage() {
               onClick={() => setEditorTheme(editorTheme === 'dark' ? 'light' : 'dark')}
               title={editorTheme === 'dark' ? '切换浅色编辑器' : '切换深色编辑器'}
               aria-label="切换编辑器明暗主题"
-              className="rounded-lg border border-[#122B24]/10 bg-[#F9FBFA] p-1 text-[#435753] hover:bg-white hover:text-[#154A3A]"
+              className="rounded-lg border border-[#102821]/10 bg-[#F8FAF9] p-1 text-[#435753] hover:bg-white hover:text-[#144435]"
             >
               {editorTheme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </button>
@@ -1049,14 +1212,14 @@ export function PracticePage() {
 
       {/* Optional Custom Stdin Bar for Sandbox Run */}
       {showStdinBox && !isOpen && lang !== 'sql' && (
-        <div className="flex items-start gap-2 border-b border-[#122B24]/8 bg-[#F9FBFA] px-3.5 py-2">
-          <span className="pt-1 text-[11px] font-semibold text-[#657975] shrink-0">Stdin:</span>
+        <div className="flex items-start gap-2 border-b border-[#102821]/8 bg-[#F8FAF9] px-3.5 py-2">
+          <span className="pt-1 text-[11px] font-semibold text-[#536863] shrink-0">Stdin:</span>
           <textarea
             value={customStdin}
             onChange={(e) => setCustomStdin(e.target.value)}
             rows={2}
             placeholder="输入测试数据（仅用于「试运行」）…"
-            className="flex-1 resize-none rounded-lg border border-[#122B24]/12 bg-white px-2.5 py-1 font-mono text-xs focus:border-[#1F6852] focus:outline-none"
+            className="flex-1 resize-none rounded-lg border border-[#102821]/12 bg-white px-2.5 py-1 font-mono text-xs transition-[border-color,box-shadow] duration-150 focus:border-[#1F6852] focus:outline-none focus:ring-2 focus:ring-[#1F6852]/18"
           />
         </div>
       )}
@@ -1066,16 +1229,16 @@ export function PracticePage() {
         {isOpen ? (
           <textarea
             value={code}
-            onChange={(e) => setCode(e.target.value)}
+            onChange={(e) => editCode(e.target.value)}
             placeholder="用你自己的话作答，尽量给出具体依据、边界与验收步骤…"
-            className="h-full w-full resize-none rounded-xl border border-[#122B24]/12 bg-[#FAFDFB] p-3.5 text-sm leading-6 focus:border-[#1F6852] focus:outline-none"
+            className="h-full w-full resize-none rounded-lg border border-[#102821]/12 bg-[#FAFDFB] p-3.5 text-sm leading-6 transition-[border-color,box-shadow] duration-150 focus:border-[#1F6852] focus:outline-none focus:ring-2 focus:ring-[#1F6852]/18"
           />
         ) : (
           <Suspense
             fallback={
               <div
                 className={`flex h-full items-center justify-center rounded-lg text-xs ${
-                  editorTheme === 'light' ? 'bg-[#FAFDFB] text-[#657975]' : 'bg-[#101917] text-[#7DA095]'
+                  editorTheme === 'light' ? 'bg-[#FAFDFB] text-[#536863]' : 'bg-[#101917] text-[#7DA095]'
                 }`}
               >
                 正在加载编辑器…
@@ -1086,7 +1249,7 @@ export function PracticePage() {
               value={code}
               lang={lang}
               onChange={(val) => {
-                setCode(val);
+                editCode(val);
                 if (activeErrorLine !== null) setActiveErrorLine(null);
               }}
               onRunShortcut={handleRun}
@@ -1101,9 +1264,9 @@ export function PracticePage() {
       </div>
 
       {/* Fixed Primary Action Bar: Run (Ctrl+') + Submit (Ctrl+Enter) */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#122B24]/8 bg-[#F9FBFA] px-3.5 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[#102821]/8 bg-[#F8FAF9] px-3.5 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-semibold text-[#657975]">把握度</span>
+          <span className="text-[11px] font-semibold text-[#536863]">把握度</span>
           {CONFIDENCE_PILLS.map((p) => (
             <button
               key={p.key}
@@ -1112,7 +1275,7 @@ export function PracticePage() {
               className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-colors ${
                 confidence === p.key
                   ? 'bg-[#1F6852] text-white'
-                  : 'border border-[#122B24]/10 bg-white text-[#657975] hover:bg-[#EAF4EE]'
+                  : 'border border-[#102821]/10 bg-white text-[#536863] hover:bg-[#EAF4EE]'
               }`}
             >
               {p.label}
@@ -1127,7 +1290,7 @@ export function PracticePage() {
               disabled={!code.trim() || draftInfo?.code === code}
               onClick={handleSaveDraft}
               title="保存持久草稿 (Ctrl+S)"
-              className="inline-flex items-center gap-1 rounded-xl border border-[#122B24]/12 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#152522] hover:bg-[#EAF4EE] disabled:opacity-45"
+              className="btn-tactile inline-flex items-center gap-1 rounded-lg border border-[#102821]/12 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#13221F] hover:bg-[#EAF4EE] disabled:opacity-45"
             >
               <Save className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">存草稿</span>
@@ -1137,7 +1300,7 @@ export function PracticePage() {
             type="button"
             onClick={handleResetCode}
             title="重置为初始模板"
-            className="inline-flex items-center gap-1 rounded-xl border border-[#122B24]/12 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#152522] hover:bg-[#F2F5F3]"
+            className="btn-tactile inline-flex items-center gap-1 rounded-lg border border-[#102821]/12 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#13221F] hover:bg-[#F0F4F2]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">重置</span>
@@ -1146,14 +1309,19 @@ export function PracticePage() {
             <button
               type="button"
               disabled={running || judging}
+              aria-busy={running}
               onClick={handleRun}
               title="沙箱试运行，不记错题 (Ctrl+')"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#1F6852]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE] disabled:opacity-50"
+              className="btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-[#1F6852]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#144435] hover:bg-[#EAF4EE] disabled:opacity-55"
             >
-              <TerminalSquare className="h-3.5 w-3.5" />
+              {running ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1F6852]" aria-hidden="true" />
+              ) : (
+                <TerminalSquare className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
               <span>{running ? '运行中…' : '试运行'}</span>
               {!running && (
-                <kbd className="hidden rounded bg-[#EAF4EE] px-1 py-0.5 font-mono text-[10px] text-[#154A3A] xl:inline">
+                <kbd className="hidden rounded bg-[#EAF4EE] px-1 py-0.5 font-mono text-[10px] text-[#144435] xl:inline">
                   Ctrl&apos;
                 </kbd>
               )}
@@ -1162,10 +1330,15 @@ export function PracticePage() {
           <button
             type="button"
             disabled={judging || alreadyJudged || (pauseAi && isOpen)}
+            aria-busy={judging}
             onClick={handleJudge}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#1F6852] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#154A3A] disabled:opacity-50"
+            className="btn-tactile inline-flex items-center gap-1.5 rounded-lg bg-[#1F6852] px-4 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#144435] disabled:opacity-55"
           >
-            <Play className="h-3.5 w-3.5" />
+            {judging ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <Play className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
             <span>{judging ? '判题中…' : isOpen ? '提交评判' : '提交判题'}</span>
             {!isOpen && !judging && (
               <kbd className="hidden rounded bg-white/15 px-1 py-0.5 font-mono text-[10px] font-medium text-white/90 sm:inline">
@@ -1179,10 +1352,10 @@ export function PracticePage() {
   );
 
   const rightBottomPanel = (
-    <div className="studio-card flex h-full flex-col overflow-hidden rounded-2xl">
+    <div className="studio-card flex h-full flex-col overflow-hidden rounded-xl">
       {/* Bottom 3 Tabs */}
-      <div className="flex shrink-0 items-center justify-between border-b border-[#122B24]/8 px-2.5 pt-1.5">
-        <div className="flex gap-1" role="tablist">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#102821]/8 px-2.5 pt-1.5">
+        <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto" role="tablist">
           {[
             { id: 'result', label: activeOutputMode === 'run' ? '试运行控制台' : '运行结果与反馈', icon: Terminal, hidden: false },
             { id: 'chat', label: 'AI 老师答疑', icon: MessageSquare, hidden: pauseAi },
@@ -1203,14 +1376,26 @@ export function PracticePage() {
                   role="tab"
                   aria-selected={rightTab === t.id}
                   onClick={() => setRightTab(t.id as typeof rightTab)}
-                  className={`inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-xs font-semibold transition-colors ${
                     rightTab === t.id
-                      ? 'border-[#1F6852] text-[#154A3A]'
-                      : 'border-transparent text-[#657975] hover:text-[#152522]'
+                      ? 'border-[#1F6852] text-[#144435]'
+                      : 'border-transparent text-[#536863] hover:text-[#13221F]'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
                   {t.label}
+                  {t.id === 'chat' && chatBusy && (
+                    <span
+                      className="chat-live-dot h-1.5 w-1.5 shrink-0 rounded-full bg-[#1F6852]"
+                      aria-label="AI 正在思考"
+                    />
+                  )}
+                  {t.id === 'chat' && !chatBusy && chatUnread && (
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#138A6E]"
+                      aria-label="有新回复"
+                    />
+                  )}
                 </button>
               );
             })}
@@ -1218,12 +1403,12 @@ export function PracticePage() {
 
         {/* Quick toggle between Sandbox Run & Judge Result when both exist */}
         {rightTab === 'result' && runRes && result && (
-          <div className="mr-1 inline-flex rounded-lg bg-[#EFF3F1] p-0.5 text-[11px]">
+          <div className="mr-1 inline-flex shrink-0 rounded-lg bg-[#EFF3F1] p-0.5 text-[11px]">
             <button
               type="button"
               onClick={() => setActiveOutputMode('run')}
-              className={`rounded-md px-2 py-0.5 font-semibold ${
-                activeOutputMode === 'run' ? 'bg-white text-[#154A3A] shadow-2xs' : 'text-[#657975]'
+              className={`whitespace-nowrap rounded-md px-2 py-0.5 font-semibold transition-colors ${
+                activeOutputMode === 'run' ? 'bg-white text-[#144435] shadow-2xs' : 'text-[#536863]'
               }`}
             >
               试运行
@@ -1231,8 +1416,8 @@ export function PracticePage() {
             <button
               type="button"
               onClick={() => setActiveOutputMode('judge')}
-              className={`rounded-md px-2 py-0.5 font-semibold ${
-                activeOutputMode === 'judge' ? 'bg-white text-[#154A3A] shadow-2xs' : 'text-[#657975]'
+              className={`whitespace-nowrap rounded-md px-2 py-0.5 font-semibold transition-colors ${
+                activeOutputMode === 'judge' ? 'bg-white text-[#144435] shadow-2xs' : 'text-[#536863]'
               }`}
             >
               判题结果
@@ -1242,18 +1427,33 @@ export function PracticePage() {
       </div>
 
       {/* Bottom Body */}
-      <div className="custom-scroll flex-1 overflow-y-auto p-4">
+      <div
+        className={`min-h-0 flex-1 p-4 ${
+          rightTab === 'chat' ? 'flex flex-col overflow-hidden' : 'custom-scroll overflow-y-auto'
+        }`}
+      >
         {rightTab === 'result' && (
           <div className="space-y-3">
+            {(running || judging) && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 rounded-lg border border-[#B8DCCB] bg-[#F4FAF6] px-3.5 py-2 text-xs font-semibold text-[#144435]"
+              >
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#1F6852]" aria-hidden="true" />
+                <span>{running ? '正在沙箱试运行…' : '正在提交判题…'}</span>
+              </div>
+            )}
+
             {actionError && (
-              <div className="rounded-xl border border-[#F2C7CC] bg-[#FFF5F5] px-3.5 py-2 text-xs text-[#9D2E3C]">
+              <div className="rounded-lg border border-[#F2C7CC] bg-[#FFF5F5] px-3.5 py-2 text-xs text-[#9D2E3C]">
                 {actionError}
               </div>
             )}
 
             {/* Empty State */}
-            {!activeOutputMode && (
-              <div className="py-8 text-center text-xs text-[#657975]">
+            {!activeOutputMode && !running && !judging && (
+              <div className="py-8 text-center text-xs text-[#536863]">
                 按 <code>Ctrl+&apos;</code> 随时<strong>试运行</strong>调试（不记错题），确认无误后按{' '}
                 <code>Ctrl+Enter</code> <strong>提交判题</strong>。
               </div>
@@ -1265,7 +1465,7 @@ export function PracticePage() {
                 <div
                   className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2 text-xs ${
                     runRes.ok
-                      ? 'border-[#B8DCCB] bg-[#F4FAF6] text-[#154A3A]'
+                      ? 'border-[#B8DCCB] bg-[#F4FAF6] text-[#144435]'
                       : 'border-[#F2C7CC] bg-[#FFF5F5] text-[#9D2E3C]'
                   }`}
                 >
@@ -1284,7 +1484,7 @@ export function PracticePage() {
                       </button>
                     )}
                   </div>
-                  <span className="tabular-nums text-[#657975]">{runRes.elapsed_ms} ms</span>
+                  <span className="tabular-nums text-[#536863]">{runRes.elapsed_ms} ms</span>
                 </div>
 
                 {runRes.ok && runRes.rows !== null ? (
@@ -1293,11 +1493,11 @@ export function PracticePage() {
                     headers={runRes.headers}
                     rows={runRes.rows}
                     rowCount={runRes.row_count}
-                    truncated={runRes.truncated}
+                    lowerBound={runRes.row_count_is_lower_bound}
                   />
                 ) : runRes.ok ? (
                   <div>
-                    <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[#657975]">
+                    <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[#536863]">
                       <span>标准输出 (stdout)</span>
                       {runRes.stdout && (
                         <button
@@ -1321,7 +1521,7 @@ export function PracticePage() {
                         {runRes.friendly_hint}
                       </div>
                     )}
-                    <pre className="custom-scroll max-h-44 overflow-auto whitespace-pre-wrap rounded-xl bg-[#7F1D1D] p-3 font-mono text-[11px] text-white">
+                    <pre className="custom-scroll max-h-44 overflow-auto whitespace-pre-wrap rounded-lg border border-[#C83E4D]/35 bg-[#1C1214] p-3 font-mono text-[11px] text-[#FDE8E8]">
                       {runRes.stderr}
                     </pre>
                   </div>
@@ -1381,32 +1581,40 @@ export function PracticePage() {
 
                 {/* SQL Structured Table Comparison OR Text Output Comparison */}
                 {!isOpen && !result.retryable && !result.replayed && (
-                  lang === 'sql' && result.actual_rows && result.expected_rows ? (
+                  lang === 'sql' && result.actual_rows ? (
                     <div className="grid gap-3 xl:grid-cols-2">
-                      <SqlTableView
-                        title={result.passed ? '参考结果' : '期望结果'}
-                        headers={result.sql_headers}
-                        rows={result.expected_rows}
-                      />
+                      {result.passed && result.expected_rows ? (
+                        <SqlTableView
+                          title="参考结果"
+                          headers={result.sql_headers}
+                          rows={result.expected_rows}
+                          rowCount={result.expected_row_count ?? undefined}
+                        />
+                      ) : (
+                        <div className="rounded-xl border border-[#102821]/10 bg-[#F8FAF9] p-3 text-xs text-[#536863]">
+                          {result.expected_display}
+                        </div>
+                      )}
                       <SqlTableView
                         title="你的查询结果"
                         headers={result.sql_headers}
                         rows={result.actual_rows}
-                        compareRows={result.passed ? null : result.expected_rows}
+                        rowCount={result.actual_row_count}
+                        lowerBound={result.row_count_is_lower_bound}
                       />
                     </div>
                   ) : (
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div>
-                        <div className="mb-1 text-xs font-semibold text-[#657975]">
+                        <div className="mb-1 text-xs font-semibold text-[#536863]">
                           {result.passed ? '参考输出' : '期望输出'}
                         </div>
-                        <pre className="custom-scroll max-h-40 overflow-auto rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] p-3 font-mono text-xs text-[#152522]">
+                        <pre className="custom-scroll max-h-40 overflow-auto rounded-xl border border-[#102821]/10 bg-[#F8FAF9] p-3 font-mono text-xs text-[#13221F]">
                           {result.expected_display || '(空)'}
                         </pre>
                       </div>
                       <div>
-                        <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[#657975]">
+                        <div className="mb-1 flex items-center justify-between text-xs font-semibold text-[#536863]">
                           <span>你的输出</span>
                           {result.actual_display && (
                             <button
@@ -1428,17 +1636,17 @@ export function PracticePage() {
                 )}
 
                 {result.diff_hint && !result.tip && (
-                  <div className="text-xs text-[#657975]">提示：{result.diff_hint}</div>
+                  <div className="text-xs text-[#536863]">提示：{result.diff_hint}</div>
                 )}
 
                 {result.stderr && (
-                  <div className="rounded-xl border border-[#F2C7CC] bg-[#7F1D1D] p-3 text-xs text-white">
+                  <div className="rounded-lg border border-[#C83E4D]/35 bg-[#1C1214] p-3 text-xs text-[#FDE8E8]">
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-mono">{result.stderr.split('\n')[0]}</span>
                       <button
                         type="button"
                         onClick={() => setShowStderr((v) => !v)}
-                        className="shrink-0 underline"
+                        className="shrink-0 text-[#F8B4BD] underline hover:text-white"
                       >
                         {showStderr ? '收起错误' : '展开完整错误'}
                       </button>
@@ -1452,9 +1660,9 @@ export function PracticePage() {
                 )}
 
                 {result.open_grade && result.open_grade.dimensions.length > 0 && (
-                  <div className="overflow-x-auto rounded-xl border border-[#122B24]/10">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-[#EAF4EE] text-[#154A3A]">
+                  <div className="custom-scroll overflow-x-auto rounded-lg border border-[#102821]/10">
+                    <table className="w-full min-w-[460px] text-left text-xs">
+                      <thead className="bg-[#EAF4EE] text-[#144435]">
                         <tr>
                           <th className="px-3 py-2">维度</th>
                           <th className="px-3 py-2">状态</th>
@@ -1464,11 +1672,11 @@ export function PracticePage() {
                       </thead>
                       <tbody>
                         {result.open_grade.dimensions.map((d, idx) => (
-                          <tr key={idx} className="border-t border-[#122B24]/8">
+                          <tr key={idx} className="border-t border-[#102821]/8">
                             <td className="px-3 py-2 font-semibold">{d.name}</td>
                             <td className="px-3 py-2">
                               <span
-                                className={`rounded-full px-2 py-0.5 font-semibold ${
+                                className={`whitespace-nowrap rounded-full px-2 py-0.5 font-semibold ${
                                   d.status === 'hit'
                                     ? 'bg-[#EAF4EE] text-[#126B57]'
                                     : d.status === 'uncertain'
@@ -1479,7 +1687,7 @@ export function PracticePage() {
                                 {d.status === 'hit' ? '命中' : d.status === 'uncertain' ? '待复核' : '待补'} ({d.score})
                               </span>
                             </td>
-                            <td className="px-3 py-2 text-[#657975]">{d.evidence || '（未摘录到直接原句）'}</td>
+                            <td className="px-3 py-2 text-[#536863]">{d.evidence || '（未摘录到直接原句）'}</td>
                             <td className="px-3 py-2">{d.comment}</td>
                           </tr>
                         ))}
@@ -1489,8 +1697,8 @@ export function PracticePage() {
                 )}
 
                 {result.ai_feedback && !result.retryable && (
-                  <div className="rounded-xl border border-[#F0D7A2] border-l-4 border-l-[#D28A17] bg-[#FFFDF7] p-3.5 text-sm">
-                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="overflow-hidden rounded-xl border border-[#EAD29B] bg-[#FFFDF7] text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EAD29B]/55 bg-[#FFF9EB] px-3.5 py-2 text-xs">
                       <span className="font-bold text-[#7A4D0B]">
                         {result.feedback_source === 'local_rule'
                           ? '本机规则核对'
@@ -1499,15 +1707,15 @@ export function PracticePage() {
                             : 'AI 辅助点评 · 请对照代码或原文核验'}
                       </span>
                       {!bootstrap?.public_deploy && result.feedback_source !== 'degraded' && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-[#657975]">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#536863]">
                           <span>反馈有具体依据吗？</span>
                           <button
                             type="button"
                             onClick={() => handleVerifyFeedback(true)}
-                            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 ${
+                            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 transition-colors ${
                               fbVerified === true
                                 ? 'border-[#138A6E] bg-[#EAF4EE] text-[#126B57]'
-                                : 'border-[#122B24]/12 bg-white hover:bg-[#F5F7F6]'
+                                : 'border-[#102821]/12 bg-white hover:bg-[#F4F6F5]'
                             }`}
                           >
                             <ThumbsUp className="h-3 w-3" /> 有依据
@@ -1515,10 +1723,10 @@ export function PracticePage() {
                           <button
                             type="button"
                             onClick={() => handleVerifyFeedback(false)}
-                            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 ${
+                            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 transition-colors ${
                               fbVerified === false
                                 ? 'border-[#C83E4D] bg-[#FFF0F1] text-[#9D2E3C]'
-                                : 'border-[#122B24]/12 bg-white hover:bg-[#F5F7F6]'
+                                : 'border-[#102821]/12 bg-white hover:bg-[#F4F6F5]'
                             }`}
                           >
                             <ThumbsDown className="h-3 w-3" /> 偏模糊
@@ -1526,7 +1734,9 @@ export function PracticePage() {
                         </div>
                       )}
                     </div>
-                    <MarkdownView content={result.ai_feedback} />
+                    <div className="p-3.5">
+                      <MarkdownView content={result.ai_feedback} />
+                    </div>
                   </div>
                 )}
 
@@ -1535,9 +1745,10 @@ export function PracticePage() {
                     <button
                       type="button"
                       onClick={goNextProblem}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#1F6852] px-4 py-2 text-xs font-semibold text-white hover:bg-[#154A3A]"
+                      className="btn-tactile inline-flex items-center gap-1.5 rounded-lg bg-[#1F6852] px-4 py-2 text-xs font-semibold text-white hover:bg-[#144435]"
                     >
-                      <span>{nextReview ? `继续复习：${nextReview.title} →` : `下一题：${nextTopicProblem?.title} →`}</span>
+                      <span>{nextReview ? `继续复习：${nextReview.title}` : `下一题：${nextTopicProblem?.title}`}</span>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0" />
                       <kbd className="hidden rounded bg-white/15 px-1 py-0.5 font-mono text-[10px] sm:inline">Alt→</kbd>
                     </button>
                   )}
@@ -1545,7 +1756,7 @@ export function PracticePage() {
                     <button
                       type="button"
                       onClick={() => setShowRef((v) => !v)}
-                      className="rounded-xl border border-[#122B24]/12 bg-white px-3.5 py-2 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                      className="btn-tactile rounded-lg border border-[#102821]/12 bg-white px-3.5 py-2 text-xs font-semibold text-[#144435] hover:bg-[#EAF4EE]"
                     >
                       {showRef ? '收起参考实现' : '通过后对照参考实现'}
                     </button>
@@ -1562,51 +1773,103 @@ export function PracticePage() {
         )}
 
         {rightTab === 'chat' && !pauseAi && (
-          <div className="flex h-full flex-col gap-3">
-            <div className="custom-scroll flex-1 space-y-2 overflow-y-auto">
-              {chatHistory.length === 0 ? (
-                <div className="py-6 text-center text-xs text-[#657975]">
+          <div className="flex h-full min-h-0 flex-col gap-3">
+            <div
+              ref={chatScrollRef}
+              className="custom-scroll min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-1"
+              aria-live="polite"
+            >
+              {chatHistory.length === 0 && !chatBusy ? (
+                <div className="py-6 text-center text-xs text-[#536863]">
                   针对本题、刚看到的报错或本节讲义随时提问（AI 辅助回答，建议回到代码与运行输出核验）。
                 </div>
               ) : (
-                chatHistory.map((m, idx) => (
-                  <div
-                    key={idx}
-                    className={`rounded-xl px-3.5 py-2.5 text-sm ${
-                      m.role === 'user'
-                        ? 'bg-[#EAF4EE] text-[#154A3A]'
-                        : 'border border-[#122B24]/10 bg-[#F9FBFA] text-[#152522]'
-                    }`}
-                  >
-                    <div className="mb-1 text-[11px] font-bold">
-                      {m.role === 'user' ? '你' : 'AI 辅助答疑（请结合运行结果核验）'}
+                <>
+                  {chatHistory.map((m, idx) => (
+                    <div
+                      key={m.id}
+                      className={`chat-msg-in rounded-xl px-3.5 py-2.5 text-sm ${
+                        m.role === 'user'
+                          ? 'border border-[#1F6852]/15 bg-[#EAF4EE] text-[#144435]'
+                          : m.error
+                            ? 'border border-[#F2C7CC] bg-[#FFF5F5] text-[#9D2E3C]'
+                            : 'border border-[#102821]/10 bg-[#F8FAF9] text-[#13221F]'
+                      }`}
+                    >
+                      <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-bold">
+                        <span>
+                          {m.role === 'user'
+                            ? '你'
+                            : m.error
+                              ? 'AI 答疑请求未成功'
+                              : 'AI 辅助答疑（请结合运行结果核验）'}
+                        </span>
+                        {m.role === 'user' && chatBusy && idx === chatHistory.length - 1 && (
+                          <span className="text-[10.5px] font-medium text-[#1F6852]">已发送</span>
+                        )}
+                      </div>
+                      <MarkdownView content={m.text} />
                     </div>
-                    <MarkdownView content={m.text} />
-                  </div>
-                ))
+                  ))}
+                  {chatBusy && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      className="chat-msg-in rounded-xl border border-[#B8DCCB] bg-[#F4FAF6] px-3.5 py-2.5 text-sm text-[#144435]"
+                    >
+                      <div className="mb-1 flex items-center gap-1.5 text-[11px] font-bold text-[#144435]">
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#1F6852]" aria-hidden="true" />
+                        <span>AI 老师正在思考</span>
+                        <span className="inline-flex items-center gap-1 pl-0.5" aria-hidden="true">
+                          <span className="chat-thinking-dot" />
+                          <span className="chat-thinking-dot" />
+                          <span className="chat-thinking-dot" />
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#536863]">
+                        {chatSlowWait
+                          ? '仍在整理回答，你可以先继续看题或调试代码…'
+                          : '已收到你的问题，正在结合本题与代码组织回答…'}
+                      </p>
+                    </div>
+                  )}
+                </>
               )}
             </div>
-            <div className="flex gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               <input
                 value={chatInput}
+                disabled={chatBusy}
                 onChange={(e) => setChatInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     handleChatSend();
                   }
                 }}
-                placeholder="输入你的疑问，按 Enter 发送…"
-                className="flex-1 rounded-xl border border-[#122B24]/15 bg-white px-3 py-2 text-sm focus:border-[#1F6852] focus:outline-none"
+                placeholder={chatBusy ? 'AI 老师正在思考，请稍候…' : '输入你的疑问，按 Enter 发送…'}
+                className="flex-1 rounded-xl border border-[#102821]/15 bg-white px-3 py-2 text-sm transition-[border-color,background-color,box-shadow] duration-150 focus:border-[#1F6852] focus:outline-none focus:ring-2 focus:ring-[#1F6852]/18 disabled:cursor-not-allowed disabled:bg-[#F4F7F5] disabled:text-[#536863]"
               />
               <button
                 type="button"
                 disabled={chatBusy || !chatInput.trim()}
+                aria-busy={chatBusy}
                 onClick={handleChatSend}
-                className="inline-flex items-center gap-1 rounded-xl bg-[#1F6852] px-4 py-2 text-xs font-semibold text-white hover:bg-[#154A3A] disabled:opacity-50"
+                className={`btn-tactile inline-flex min-w-[88px] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-[#1F6852] px-4 py-2 text-xs font-semibold text-white hover:bg-[#144435] ${
+                  chatBusy ? 'cursor-wait disabled:opacity-85' : 'disabled:opacity-45'
+                }`}
               >
-                <Send className="h-3.5 w-3.5" />
-                发送
+                {chatBusy ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    <span>思考中…</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>发送</span>
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -1614,9 +1877,9 @@ export function PracticePage() {
 
         {rightTab === 'history' && !bootstrap?.public_deploy && !variant && (
           <div className="space-y-4">
-            <div className="rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] p-3.5 text-xs">
+            <div className="rounded-xl border border-[#102821]/10 bg-[#F8FAF9] p-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-bold text-[#152522]">
+                <div className="font-bold text-[#13221F]">
                   本机草稿 {draftInfo ? `· 保存于 ${draftInfo.saved_at}` : '· 暂无'}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -1624,10 +1887,10 @@ export function PracticePage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setCode(undoBackup);
+                        editCode(undoBackup);
                         setUndoBackup(null);
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#122B24]/15 bg-white px-2.5 py-1 font-semibold text-[#154A3A]"
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#102821]/15 bg-white px-2.5 py-1 font-semibold text-[#144435]"
                     >
                       <Undo2 className="h-3 w-3" /> 撤销替换
                     </button>
@@ -1638,10 +1901,10 @@ export function PracticePage() {
                         type="button"
                         onClick={() => {
                           setUndoBackup(code);
-                          setCode(draftInfo.code);
+                          editCode(draftInfo.code);
                           toast('已恢复本机草稿到编辑区', 'info');
                         }}
-                        className="rounded-lg bg-[#1F6852] px-2.5 py-1 font-semibold text-white hover:bg-[#154A3A]"
+                        className="rounded-lg bg-[#1F6852] px-2.5 py-1 font-semibold text-white hover:bg-[#144435]"
                       >
                         恢复到编辑区
                       </button>
@@ -1665,7 +1928,7 @@ export function PracticePage() {
 
             <div className="space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-bold text-[#152522]">提交历史</div>
+                <div className="text-xs font-bold text-[#13221F]">提交历史</div>
                 <div className="inline-flex rounded-lg bg-[#F0F4F2] p-0.5">
                   {([
                     ['all', '全部'],
@@ -1677,7 +1940,7 @@ export function PracticePage() {
                       type="button"
                       onClick={() => setHistoryFilter(k)}
                       className={`rounded-md px-2.5 py-0.5 text-[11px] font-semibold ${
-                        historyFilter === k ? 'bg-white text-[#154A3A] shadow-2xs' : 'text-[#657975]'
+                        historyFilter === k ? 'bg-white text-[#144435] shadow-2xs' : 'text-[#536863]'
                       }`}
                     >
                       {lbl}
@@ -1687,7 +1950,7 @@ export function PracticePage() {
               </div>
 
               {historyRows.length === 0 ? (
-                <div className="text-xs text-[#657975]">当前筛选范围暂无提交记录。</div>
+                <div className="text-xs text-[#536863]">当前筛选范围暂无提交记录。</div>
               ) : (
                 <div className="grid gap-3 md:grid-cols-12">
                   <div className="space-y-1 md:col-span-4">
@@ -1698,8 +1961,8 @@ export function PracticePage() {
                         onClick={() => setSelectedHistId(row.id)}
                         className={`flex w-full items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs tabular-nums ${
                           selectedHistId === row.id
-                            ? 'border-[#1F6852] bg-[#EAF4EE] font-semibold text-[#154A3A]'
-                            : 'border-[#122B24]/10 hover:bg-[#F9FBFA]'
+                            ? 'border-[#1F6852] bg-[#EAF4EE] font-semibold text-[#144435]'
+                            : 'border-[#102821]/10 hover:bg-[#F8FAF9]'
                         }`}
                       >
                         <span>
@@ -1715,7 +1978,7 @@ export function PracticePage() {
                     {histDetail && (
                       <>
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label className="inline-flex items-center gap-1.5 text-xs text-[#657975]">
+                          <label className="inline-flex items-center gap-1.5 text-xs text-[#536863]">
                             <input
                               type="checkbox"
                               checked={showDiff}
@@ -1728,30 +1991,34 @@ export function PracticePage() {
                             type="button"
                             onClick={() => {
                               setUndoBackup(code);
-                              setCode(histDetail.code);
+                              editCode(histDetail.code);
                               toast('已替换编辑区代码', 'info');
                             }}
-                            className="rounded-lg border border-[#1F6852]/40 px-2.5 py-1 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                            className="rounded-lg border border-[#1F6852]/40 px-2.5 py-1 text-xs font-semibold text-[#144435] hover:bg-[#EAF4EE]"
                           >
                             用此版本替换编辑区
                           </button>
                         </div>
                         {showDiff ? (
-                          <pre className="custom-scroll max-h-48 overflow-auto rounded-xl bg-[#101917] p-3 font-mono text-[11px] leading-5">
-                            {diffLines(code, histDetail.code).map((part, i) => (
-                              <span
-                                key={i}
-                                className={
-                                  part.added
-                                    ? 'block bg-[#138A6E]/30 text-[#A7F3D0]'
-                                    : part.removed
-                                      ? 'block bg-[#C83E4D]/30 text-[#FECACA]'
-                                      : 'block text-[#E4EFEA]'
-                                }
-                              >
-                                {part.value}
-                              </span>
-                            ))}
+                          <pre className="custom-scroll max-h-48 overflow-auto rounded-lg bg-[#101917] p-3 font-mono text-[11px] leading-5">
+                            {diffLines(code, histDetail.code).map((part, i) => {
+                              const prefix = part.added ? '+ ' : part.removed ? '- ' : '  ';
+                              const lines = part.value.replace(/\n$/, '').split('\n');
+                              return (
+                                <span
+                                  key={i}
+                                  className={
+                                    part.added
+                                      ? 'block bg-[#138A6E]/28 text-[#A7F3D0]'
+                                      : part.removed
+                                        ? 'block bg-[#C83E4D]/28 text-[#FECACA]'
+                                        : 'block text-[#E4EFEA]'
+                                  }
+                                >
+                                  {lines.map((line) => `${prefix}${line}`).join('\n') + '\n'}
+                                </span>
+                              );
+                            })}
                           </pre>
                         ) : (
                           <pre className="custom-scroll max-h-48 overflow-auto rounded-xl bg-[#101917] p-3 font-mono text-[11px] text-[#E4EFEA]">
@@ -1773,12 +2040,12 @@ export function PracticePage() {
   return (
     <div className="page-enter space-y-2.5">
       {/* Sleek IDE Breadcrumb Header + Zen Mode Toggle */}
-      <div className="studio-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="studio-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleBack}
-            className="inline-flex items-center gap-1 rounded-xl border border-[#122B24]/10 bg-[#F9FBFA] px-2.5 py-1.5 text-xs font-semibold text-[#152522] hover:bg-[#EAF4EE]"
+            className="btn-tactile inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#102821]/10 bg-[#F8FAF9] px-2.5 py-1.5 text-xs font-semibold text-[#13221F] hover:bg-[#EAF4EE]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             返回
@@ -1787,13 +2054,15 @@ export function PracticePage() {
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className="inline-flex max-w-full items-center gap-2 rounded-xl border border-[#122B24]/10 bg-white px-3 py-1.5 text-xs font-semibold text-[#152522] transition-colors hover:border-[#1F6852]/40 hover:bg-[#F9FBFA]"
+            className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-lg border border-[#102821]/10 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#13221F] transition-colors hover:border-[#1F6852]/40 hover:bg-[#F8FAF9]"
           >
             <ListTree className="h-3.5 w-3.5 shrink-0 text-[#1F6852]" />
             <CourseBadge lang={lang} size="xs" />
-            <span className="hidden max-w-[160px] truncate text-[#657975] sm:inline">{detail.topic.title}</span>
+            <span className="hidden max-w-[160px] truncate text-[#536863] sm:inline">{detail.topic.title}</span>
             <span className="hidden text-[#B9C6C0] sm:inline">/</span>
-            <span className="max-w-[220px] truncate text-[#152522]">{detail.problem.title}</span>
+            <span className="max-w-[160px] truncate text-[#13221F] sm:max-w-[260px] lg:max-w-[360px]">
+              {detail.problem.title}
+            </span>
             <span
               className={`h-2 w-2 shrink-0 rounded-full ${
                 detail.status === 'solved'
@@ -1806,20 +2075,25 @@ export function PracticePage() {
           </button>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1.5">
           {reviewQueue && (
-            <div className="relative">
+            <div ref={skipRef} className="relative">
               <button
                 type="button"
+                aria-haspopup="menu"
+                aria-expanded={skipOpen}
                 onClick={() => setSkipOpen((v) => !v)}
-                className="inline-flex items-center gap-1 rounded-xl border border-[#122B24]/10 px-2.5 py-1.5 text-xs font-semibold text-[#657975] hover:bg-[#F5F7F6]"
+                className="btn-tactile inline-flex items-center gap-1 rounded-lg border border-[#102821]/10 px-2.5 py-1.5 text-xs font-semibold text-[#536863] hover:bg-[#F4F6F5]"
               >
                 <SkipForward className="h-3.5 w-3.5" />
                 暂跳过
               </button>
               {skipOpen && (
-                <div className="absolute right-0 top-10 z-30 w-56 rounded-2xl border border-[#122B24]/12 bg-white p-2 shadow-xl">
-                  <div className="px-2 py-1 text-[11px] font-bold text-[#152522]">跳过本题（默认保留原因未知）</div>
+                <div
+                  role="menu"
+                  className="popover-in origin-top-right absolute right-0 top-10 z-30 w-56 rounded-xl border border-[#102821]/12 bg-white p-2 shadow-xl"
+                >
+                  <div className="px-2 py-1 text-[11px] font-bold text-[#13221F]">跳过本题（默认保留原因未知）</div>
                   <div className="space-y-0.5">
                     {[
                       { k: 'unknown', label: '直接跳过（保留原因未知）' },
@@ -1830,8 +2104,9 @@ export function PracticePage() {
                       <button
                         key={opt.k}
                         type="button"
+                        role="menuitem"
                         onClick={() => handleSkip(opt.k)}
-                        className="block w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-[#152522] hover:bg-[#EAF4EE]"
+                        className="block w-full rounded-lg px-2.5 py-1.5 text-left text-xs text-[#13221F] transition-colors hover:bg-[#EAF4EE]"
                       >
                         {opt.label}
                       </button>
@@ -1854,8 +2129,8 @@ export function PracticePage() {
             aria-label={zenMode ? '退出专注模式' : '进入专注模式'}
             className={`hidden items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors lg:inline-flex ${
               zenMode
-                ? 'border-[#1F6852] bg-[#EAF4EE] text-[#154A3A]'
-                : 'border-[#122B24]/10 text-[#657975] hover:bg-[#EAF4EE] hover:text-[#154A3A]'
+                ? 'border-[#1F6852] bg-[#EAF4EE] text-[#144435]'
+                : 'border-[#102821]/10 text-[#536863] hover:bg-[#EAF4EE] hover:text-[#144435]'
             }`}
           >
             {zenMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
@@ -1871,7 +2146,7 @@ export function PracticePage() {
                 const prev = topics[currentTopicIdx - 1];
                 if (prev?.problems[0]) navigate(problemUrl(lang, prev.problems[0].id));
               }}
-              className="rounded-lg border border-[#122B24]/10 p-1.5 text-[#657975] hover:bg-[#EAF4EE] disabled:opacity-35"
+              className="rounded-lg border border-[#102821]/10 p-1.5 text-[#536863] hover:bg-[#EAF4EE] disabled:opacity-35"
               aria-label="上一个专题"
               title="上一个专题"
             >
@@ -1884,7 +2159,7 @@ export function PracticePage() {
                 const nxt = topics[currentTopicIdx + 1];
                 if (nxt?.problems[0]) navigate(problemUrl(lang, nxt.problems[0].id));
               }}
-              className="rounded-lg border border-[#122B24]/10 p-1.5 text-[#657975] hover:bg-[#EAF4EE] disabled:opacity-35"
+              className="rounded-lg border border-[#102821]/10 p-1.5 text-[#536863] hover:bg-[#EAF4EE] disabled:opacity-35"
               aria-label="下一个专题"
               title="下一个专题"
             >
@@ -1897,42 +2172,44 @@ export function PracticePage() {
       {/* Slide-Over Problem Outline Drawer */}
       {drawerOpen && (
         <div
-          className="fixed inset-0 z-50 flex bg-black/30 backdrop-blur-[1px]"
+          className="scrim-in fixed inset-0 z-50 flex bg-black/30"
           onClick={() => setDrawerOpen(false)}
           role="dialog"
           aria-modal="true"
           aria-label="课程题单目录"
         >
           <div
-            className="flex h-full w-[340px] max-w-[88vw] flex-col bg-white shadow-2xl"
+            ref={drawerRef}
+            tabIndex={-1}
+            className="drawer-in-left flex h-full w-[340px] max-w-[88vw] flex-col bg-white shadow-2xl focus:outline-none"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-[#122B24]/8 px-4 py-3">
+            <div className="flex items-center justify-between border-b border-[#102821]/8 px-4 py-3">
               <div className="flex items-center gap-2">
                 <CourseBadge lang={lang} size="sm" />
                 <div>
-                  <div className="text-sm font-bold text-[#152522]">{detail.lang_meta.name} 题单</div>
-                  <div className="text-[11px] text-[#657975] tabular-nums">{topics.length} 个专题</div>
+                  <div className="text-sm font-bold text-[#13221F]">{detail.lang_meta.name} 题单</div>
+                  <div className="text-[11px] text-[#536863] tabular-nums">{topics.length} 个专题</div>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setDrawerOpen(false)}
-                className="rounded-lg p-1.5 text-[#657975] hover:bg-[#EAF4EE]"
+                className="rounded-lg p-1.5 text-[#536863] transition-colors hover:bg-[#EAF4EE]"
                 aria-label="关闭题单"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="border-b border-[#122B24]/8 p-3">
-              <div className="flex items-center gap-2 rounded-xl border border-[#122B24]/12 bg-[#F9FBFA] px-3 py-1.5">
-                <Search className="h-3.5 w-3.5 text-[#657975]" />
+            <div className="border-b border-[#102821]/8 p-3">
+              <div className="flex items-center gap-2 rounded-lg border border-[#102821]/12 bg-[#F8FAF9] px-3 py-1.5 transition-[border-color,background-color,box-shadow] duration-150 focus-within:border-[#1F6852] focus-within:bg-white focus-within:ring-2 focus-within:ring-[#1F6852]/15">
+                <Search className="h-3.5 w-3.5 text-[#536863]" />
                 <input
-                  autoFocus
+                  data-autofocus
                   value={drawerQuery}
                   onChange={(e) => setDrawerQuery(e.target.value)}
                   placeholder="搜索本课程专题或题目…"
-                  className="w-full bg-transparent text-xs text-[#152522] focus:outline-none"
+                  className="w-full bg-transparent text-xs text-[#13221F] placeholder-[#5C706B] focus:outline-none"
                 />
               </div>
             </div>
@@ -1941,7 +2218,7 @@ export function PracticePage() {
                 const solvedCount = t.problems.filter((p) => p.status === 'solved').length;
                 return (
                   <div key={t.slug} className="space-y-1">
-                    <div className="flex items-center justify-between px-2 text-[11px] font-bold text-[#657975]">
+                    <div className="flex items-center justify-between px-2 text-[11px] font-bold text-[#536863]">
                       <span className="truncate">{t.title}</span>
                       <span className="shrink-0 tabular-nums">
                         {solvedCount}/{t.problems.length}
@@ -1959,8 +2236,8 @@ export function PracticePage() {
                           }}
                           className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
                             active
-                              ? 'bg-[#EAF4EE] font-semibold text-[#154A3A]'
-                              : 'text-[#152522] hover:bg-[#F5F7F6]'
+                              ? 'bg-[#EAF4EE] font-semibold text-[#144435]'
+                              : 'text-[#13221F] hover:bg-[#F5F7F6]'
                           }`}
                         >
                           <span className="flex min-w-0 items-center gap-2">
@@ -1994,12 +2271,13 @@ export function PracticePage() {
       {/* Self-Check Studio OR Resizable Coding Workbench */}
       {detail.problem.judge_mode === 'self_check' && detail.self_check ? (
         <SelfCheckWorkspace
+          key={detail.problem.id}
           problemId={detail.problem.id}
           title={detail.problem.title}
           hints={detail.problem.hints}
           lessonMd={detail.topic.lesson_md}
           selfCheck={detail.self_check}
-          onPassed={() => {}}
+          getReviewContinuation={reviewQueue ? getReviewContinuation : undefined}
           onRefresh={() => {
             lastBoundPidRef.current = '';
             refreshDetail(true);
@@ -2018,7 +2296,7 @@ export function PracticePage() {
               {leftPaneContent}
             </Panel>
             <PanelResizeHandle className="mx-1 w-2 rounded-full">
-              <div className="h-8 w-1 rounded-full bg-[#122B24]/15" />
+              <div className="h-8 w-1 rounded-full bg-[#102821]/15" />
             </PanelResizeHandle>
             <Panel defaultSize={58} minSize={34}>
               <PanelGroup direction="vertical" autoSaveId="ls-practice-vsplit">
@@ -2026,7 +2304,7 @@ export function PracticePage() {
                   {rightTopEditor}
                 </Panel>
                 <PanelResizeHandle className="my-1 h-2 rounded-full">
-                  <div className="h-1 w-8 rounded-full bg-[#122B24]/15" />
+                  <div className="h-1 w-8 rounded-full bg-[#102821]/15" />
                 </PanelResizeHandle>
                 <Panel defaultSize={42} minSize={22}>
                   {rightBottomPanel}

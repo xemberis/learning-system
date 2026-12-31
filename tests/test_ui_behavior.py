@@ -1,5 +1,5 @@
 import importlib
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from datetime import date
 from types import SimpleNamespace
 
@@ -15,6 +15,7 @@ import ui.pages.mistakes as mistakes_page
 import ui.pages.path as path_page
 import ui.styles as styles
 from core.paths import LearningPath, Milestone
+from core.progress import ProgressDAO
 
 
 class State(dict):
@@ -216,32 +217,24 @@ def test_path_problem_lookup_prereqs_progress_and_event_dedup(monkeypatch):
     learning_path = _path([first, second])
 
     class DAO:
-        def __init__(self):
-            self.meta = {}
-            self.events = []
-
         def milestone_progress(self, problems):
             return {"total": len(problems), "solved": len(problems), "pct": 1.0 if problems else 0.0}
-
-        def get_meta(self, key):
-            return self.meta.get(key)
-
-        def set_meta(self, key, value):
-            self.meta[key] = value
-
-        def emit_event(self, event_type, **kwargs):
-            self.events.append((event_type, kwargs))
 
     dao = DAO()
     monkeypatch.setattr(path_page, "_get_milestone_problems", lambda milestone: [{"lang": "python", "problem_id": milestone.id}])
     assert path_page._check_prereqs(learning_path, second, dao)
     assert path_page._path_overall_progress(learning_path, dao) == (2, 2)
 
-    path_page._emit_path_started(dao, "path")
-    path_page._emit_path_started(dao, "path")
-    path_page._emit_milestone_completed(dao, "path", "first")
-    path_page._emit_milestone_completed(dao, "path", "first")
-    assert [e[0] for e in dao.events] == ["path_started", "path_milestone_completed"]
+    # Observe committed rows because the event writer now owns its deduplication marker.
+    with closing(ProgressDAO(":memory:")) as events:
+        path_page._emit_path_started(events, "path")
+        path_page._emit_path_started(events, "path")
+        path_page._emit_milestone_completed(events, "path", "first")
+        path_page._emit_milestone_completed(events, "path", "first")
+        rows = events.conn.execute(
+            "SELECT event_type, path_id, milestone_id FROM learning_events ORDER BY id").fetchall()
+        assert rows == [("path_started", "path", None), ("path_milestone_completed", "path", "first")]
+        assert events.get_meta("path_started:path") == events.get_meta("milestone_done:path:first") == "1"
 
 
 def test_path_prerequisite_failure(monkeypatch):

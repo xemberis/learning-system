@@ -1,29 +1,31 @@
-/** Clean tabular SQL result renderer with NULL pills & optional expected-row mismatch highlighting. */
-
-function cellEqual(a: unknown, b: unknown): boolean {
-  if (a === null || a === undefined || b === null || b === undefined) {
-    return (a === null || a === undefined) && (b === null || b === undefined);
+function renderCell(value: unknown) {
+  if (value == null) {
+    return <span className="rounded bg-[#EFF3F1] px-1.5 py-0.5 text-[10px] italic text-[#4C615C]">NULL</span>;
   }
-  if (typeof a === 'number' && typeof b === 'number') {
-    return Math.abs(a - b) < 1e-6;
+  if (typeof value === 'object' && 'sql_type' in value && 'text' in value) {
+    return (
+      <>
+        <span className="mr-1 rounded bg-[#EFF3F1] px-1 text-[10px] text-[#526C64]">{String(value.sql_type)}</span>
+        {String(value.text)}
+      </>
+    );
   }
-  return String(a) === String(b);
+  return String(value);
 }
 
+/** The server compares complete results. This table may only contain a preview. */
 export function SqlTableView({
   title,
   headers,
   rows,
   rowCount,
-  truncated,
-  compareRows,
+  lowerBound,
 }: {
   title?: string;
   headers?: string[] | null;
   rows: unknown[][];
   rowCount?: number;
-  truncated?: boolean;
-  compareRows?: unknown[][] | null;
+  lowerBound?: boolean;
 }) {
   const colCount = headers?.length || rows[0]?.length || 0;
   const cols =
@@ -32,54 +34,40 @@ export function SqlTableView({
       : Array.from({ length: colCount }, (_, i) => `col_${i + 1}`);
 
   return (
-    <div className="overflow-hidden rounded-xl border border-[#122B24]/12 bg-white">
+    <div className="overflow-hidden rounded-lg border border-[#102821]/12 bg-white">
       {(title || rowCount !== undefined) && (
-        <div className="flex items-center justify-between border-b border-[#122B24]/8 bg-[#F7FAF8] px-3 py-1.5 text-[11px]">
-          <span className="font-semibold text-[#154A3A]">{title || '查询结果'}</span>
-          <span className="text-[#657975] tabular-nums">
-            {rowCount ?? rows.length} 行{truncated ? '（仅展示前 200 行）' : ''}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#102821]/8 bg-[#F7FAF8] px-3 py-1.5 text-[11px]">
+          <span className="font-semibold text-[#144435]">{title || '查询结果'}</span>
+          <span className="text-[#536863] tabular-nums">
+            {lowerBound ? '至少 ' : ''}{rowCount ?? rows.length} 行
+            {rowCount !== undefined && rowCount > rows.length ? `（仅展示前 ${rows.length} 行）` : ''}
           </span>
         </div>
       )}
       {rows.length === 0 ? (
-        <div className="px-3 py-4 text-center text-xs text-[#657975]">（返回 0 行）</div>
+        <div className="break-words px-3 py-4 text-center text-xs text-[#536863]">
+          返回 0 行{cols.length > 0 && `，${cols.length} 列（${cols.join('、')}）`}
+        </div>
       ) : (
         <div className="custom-scroll max-h-52 overflow-auto">
           <table className="w-full border-collapse text-left font-mono text-xs tabular-nums">
-            <thead className="sticky top-0 z-10 bg-[#EDF5F0] text-[#154A3A]">
+            <thead className="sticky top-0 z-10 bg-[#EDF5F0] text-[#144435]">
               <tr>
                 {cols.map((h, i) => (
-                  <th key={i} className="whitespace-nowrap border-b border-[#122B24]/10 px-3 py-1.5 font-semibold">
+                  <th key={i} className="whitespace-nowrap border-b border-[#102821]/10 px-3 py-1.5 font-semibold">
                     {h}
                   </th>
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#122B24]/6">
+            <tbody className="divide-y divide-[#102821]/6">
               {rows.map((r, ri) => (
-                <tr key={ri} className="hover:bg-[#F9FBFA]">
-                  {cols.map((_, ci) => {
-                    const val = r[ci];
-                    const mismatch =
-                      compareRows &&
-                      (ri >= compareRows.length || !cellEqual(val, compareRows[ri]?.[ci]));
-                    return (
-                      <td
-                        key={ci}
-                        className={`whitespace-nowrap px-3 py-1.5 ${
-                          mismatch ? 'bg-[#FFF0F1] font-semibold text-[#9D2E3C]' : 'text-[#152522]'
-                        }`}
-                      >
-                        {val === null || val === undefined ? (
-                          <span className="rounded bg-[#EFF3F1] px-1.5 py-0.5 text-[10px] italic text-[#7A8C88]">
-                            NULL
-                          </span>
-                        ) : (
-                          String(val)
-                        )}
-                      </td>
-                    );
-                  })}
+                <tr key={ri} className="hover:bg-[#F8FAF9]">
+                  {cols.map((_, ci) => (
+                    <td key={ci} className="whitespace-nowrap px-3 py-1.5 text-[#13221F]">
+                      {renderCell(r[ci])}
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>

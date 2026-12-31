@@ -48,6 +48,7 @@ ACHIEVEMENTS: List[Achievement] = [
 ]
 
 _ACHIEVEMENT_MAP: Dict[str, Achievement] = {a.id: a for a in ACHIEVEMENTS}
+EARNED_BADGES_KEY = "achievements_earned"
 
 
 def get_achievement(aid: str) -> Optional[Achievement]:
@@ -127,7 +128,7 @@ def check_achievements(dao: ProgressDAO) -> List[str]:
         lang_cache = {}
         any_milestone_done = False
         for p in paths:
-            all_done = True
+            all_done = bool(p.milestones)
             for m in p.milestones:
                 inventory = {}
                 for lang_id, topic_slug in milestone_topic_keys(m):
@@ -161,9 +162,9 @@ def check_achievements(dao: ProgressDAO) -> List[str]:
         if any_milestone_done and "path_first_milestone" not in earned:
             newly.append("path_first_milestone")
 
-    # Persist newly earned + emit events
+    # Only the dashboard that actually added an ID may announce it.
+    newly = _claim_earned(dao, newly)
     for aid in newly:
-        _mark_earned(dao, aid)
         try:
             dao.emit_event("achievement_unlocked", payload={"achievement_id": aid})
         except Exception:
@@ -251,10 +252,13 @@ def _get_earned(dao: ProgressDAO) -> set:
 
     现役存储格式：JSON 数组（``_mark_earned`` 写 ``json.dumps(sorted(...))``）。
     兼容读：存量库里可能是旧裸逗号串 ⇒ 不以 ``[`` 开头的一律走 ``_split_legacy``；
-    下次 ``_mark_earned`` 会把整份集合以 JSON 回写，旧值随写随升级。
+    下次有新成就时将整份集合以 JSON 回写，旧值随写随升级。
     JSON 里非字符串或空串的条目一律丢弃（写侧只产出非空字符串，出现即脏数据）。
     """
-    raw = dao.get_meta("achievements_earned", "")
+    return _decode_earned(dao.get_meta(EARNED_BADGES_KEY, ""))
+
+
+def _decode_earned(raw) -> set:
     if not isinstance(raw, str) or not raw:
         # 非字符串（含测试替身里 get_meta 返回的 MagicMock）沿用旧行为：视作"没有成就"
         return set()
@@ -271,6 +275,31 @@ def _get_earned(dao: ProgressDAO) -> set:
 
 
 def _mark_earned(dao: ProgressDAO, aid: str) -> None:
-    earned = _get_earned(dao)
-    earned.add(aid)
-    dao.set_meta("achievements_earned", json.dumps(sorted(earned)))
+    _claim_earned(dao, [aid])
+
+
+def merge_earned_badges(local, incoming) -> str:
+    """Combine all recorded unlocks, including legacy comma-separated values."""
+    return json.dumps(sorted(_decode_earned(local) | _decode_earned(incoming)))
+
+
+def _claim_earned(dao: ProgressDAO, candidates: List[str]) -> List[str]:
+    """Merge an entire dashboard result without losing another window's badges."""
+    if not candidates:
+        return []
+    key = EARNED_BADGES_KEY
+    ordered = list(dict.fromkeys(candidates))
+    raw = dao.get_meta(key)
+    while True:
+        earned = _decode_earned(raw)
+        unlocked = [aid for aid in ordered if aid not in earned]
+        if not unlocked:
+            return []
+        updated = json.dumps(sorted(earned.union(unlocked)))
+        if dao.compare_and_set_meta(key, raw, updated):
+            return unlocked
+        # Retry a real concurrent change, but never spin on an ignored write.
+        current = dao.get_meta(key)
+        if current == raw:
+            raise RuntimeError("成就保存未生效，请重试。")
+        raw = current

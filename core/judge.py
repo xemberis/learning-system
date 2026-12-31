@@ -1,7 +1,9 @@
 import logging
 import sqlite3
-from dataclasses import dataclass
+from copy import deepcopy
+from dataclasses import dataclass, replace
 from typing import Any, Optional
+from uuid import uuid4
 
 from core.ai_review import review, grade_open_answer, is_degraded_feedback, local_feedback
 from core.config import ai_disabled
@@ -41,6 +43,8 @@ class PendingSave:
     difficulty: int
     grade: Optional[dict] = None
     submitted_at: Optional[str] = None
+    recovery_id: Optional[str] = None
+    practice_passed_at: Optional[str] = None
 
 
 @dataclass
@@ -59,6 +63,8 @@ class JudgeResult:
     retry_notice: str = ""
     history_only: bool = False
     attempt_id: Optional[int] = None
+    open_grade: Optional[dict] = None  # 本次结构化评分。历史重放不能从共享缓存补分。
+    self_check_grade: Optional[dict] = None
 
 
 def _to_problem_dict(problem) -> dict:
@@ -73,7 +79,7 @@ def _to_problem_dict(problem) -> dict:
             "expected_rows", "setup_sql", "tests", "starter_code",
             "difficulty", "topic", "hints",
             "judge_mode", "rubric", "reference_answer", "output_spacing",
-            "sql_order", "sql_tie_columns", "sql_decimal_columns",
+            "sql_order", "sql_tie_columns", "sql_decimal_columns", "sql_text_columns",
         )
     }
 
@@ -201,8 +207,8 @@ def _check_recommendation_completed(d: ProgressDAO, lang: str, pid: str, submitt
         row = d.conn.execute(
             "SELECT payload_json FROM learning_events "
             "WHERE event_type='recommendation_shown' AND lang=? AND problem_id=? "
-            "AND (? IS NULL OR julianday(created_at) <= julianday(?)) "
-            "ORDER BY julianday(created_at) DESC, rowid DESC LIMIT 1",
+            "AND (? IS NULL OR record_utc(created_at) <= record_utc(?)) "
+            "ORDER BY record_utc(created_at) DESC, rowid DESC LIMIT 1",
             (lang, pid, submitted_at, submitted_at)
         ).fetchone()
         if row:
@@ -228,12 +234,14 @@ def _check_recommendation_completed(d: ProgressDAO, lang: str, pid: str, submitt
         logger.warning("judge telemetry post failed", exc_info=True)
 
 
-def _replayed_result(passed: bool, feedback: str) -> JudgeResult:
+def _replayed_result(passed: bool, feedback: str, attempt_id: Optional[int] = None, *,
+                     history_only: bool = False) -> JudgeResult:
+    hint = (f"重复提交未重复计分（与本题 {SUBMISSION_IDEMPOTENCY_WINDOW_MIN} 分钟内的上次提交相同）"
+            if attempt_id is None else "这次判定已保存，未重复计分。")
     return JudgeResult(
         passed=passed, run_result=None, replayed=True,
         ai_feedback=feedback or "与刚才的提交相同（未重复计分）",
-        expected_display="", actual_display="",
-        diff_hint=f"重复提交未重复计分（与本题 {SUBMISSION_IDEMPOTENCY_WINDOW_MIN} 分钟内的上次提交相同）",
+        expected_display="", actual_display="", attempt_id=attempt_id, diff_hint=hint, history_only=history_only,
     )
 
 
@@ -253,7 +261,8 @@ def _record_attempt_with_id(lang: str, pid: str, code: str, passed: bool,
                             feedback: str, dao: Optional[ProgressDAO],
                             difficulty: int = 3, llm_degraded: bool = False,
                             *, grade: Optional[dict] = None, dedup_minutes: int = 0,
-                            submitted_at=None) -> tuple[bool, bool, Optional[int]]:
+                            submitted_at=None, recovery_id=None,
+                            practice_passed_at=None) -> tuple[bool, bool, Optional[int]]:
     """保存判题、题目进度、复习排期与评分维度。统计事件失败不能误报为进度丢失。"""
     if not pid or pid.startswith("AI_VARIANT::"):
         return True, False, None
@@ -262,7 +271,8 @@ def _record_attempt_with_id(lang: str, pid: str, code: str, passed: bool,
     try:
         attempt_id, history_only = d.record_judgement(
             lang, pid, code, passed, feedback, update_review=True, difficulty=difficulty,
-            rubric=grade, dedup_minutes=dedup_minutes, submitted_at=submitted_at,
+            rubric=grade, dedup_minutes=dedup_minutes, submitted_at=submitted_at, recovery_id=recovery_id,
+            practice_passed_at=practice_passed_at,
         )
     except DuplicateAttempt:
         if own_dao:
@@ -278,6 +288,10 @@ def _record_attempt_with_id(lang: str, pid: str, code: str, passed: bool,
             score = grade.get("score")
             dims = grade.get("dimensions") or []
             uncertain_dims = sum(1 for item in dims if isinstance(item, dict) and item.get("status") == "uncertain")
+            # An uncertain dimension may have no usable numeric score.
+            reported = grade.get("uncertain_dimensions")
+            if type(reported) is int:
+                uncertain_dims = max(uncertain_dims, reported)
             evidence_dims = sum(1 for item in dims if isinstance(item, dict) and str(item.get("evidence") or "").strip())
             payload = {
                 "passed": passed,
@@ -323,13 +337,16 @@ def save_judgement(result: JudgeResult, dao: Optional[ProgressDAO]) -> JudgeResu
             pending.lang, pending.pid, pending.code, result.passed, result.ai_feedback, dao,
             pending.difficulty, llm_degraded=is_degraded_feedback(result.ai_feedback),
             grade=pending.grade, dedup_minutes=SUBMISSION_IDEMPOTENCY_WINDOW_MIN if dao is not None else 0,
-            submitted_at=pending.submitted_at,
+            submitted_at=pending.submitted_at, recovery_id=pending.recovery_id,
+            practice_passed_at=pending.practice_passed_at,
         )
     except DuplicateAttempt as replay:
-        return _replayed_result(replay.passed, replay.feedback)
+        return _replayed_result(replay.passed, replay.feedback, replay.attempt_id, history_only=replay.history_only)
     if saved:
         result.pending_save = None
         result.attempt_id = attempt_id
+    elif pending.recovery_id is None:
+        result.pending_save = replace(pending, recovery_id=uuid4().hex)
     return result
 
 
@@ -345,6 +362,12 @@ def _expected_output(case: dict, problem: dict) -> str:
     return "" if value is None else str(value)
 
 
+def case_stdin(case: dict) -> str:
+    """Use the same input when showing, running, and grading a test case."""
+    value = case.get("stdin")
+    return "" if value is None else str(value)
+
+
 LOCAL_TIP_PREFIX = "本机提示："
 
 
@@ -353,7 +376,7 @@ def _spacing_key(text: str, mode: str) -> str:
     if mode == "after_comma":
         return re.sub(r", *", ",", text.strip(" "))
     if mode == "fields":
-        return "\n".join(re.sub(r" +", " ", line.strip(" ")) for line in text.split("\n"))
+        return "\n".join(re.sub(r"[ \t]+", " ", line.strip(" \t")) for line in text.split("\n"))
     return text
 
 
@@ -417,13 +440,18 @@ def _evaluate_cases(runner, lang: str, code: str, pdict: dict) -> tuple:
 
     for ti, tc in enumerate(test_cases):
         tc = tc or {}
-        stdin = str(tc.get("stdin", "") or "")
+        stdin = case_stdin(tc)
         case_expected = expected.copy()
         case_run = runner.run(code, stdin=stdin, expected=case_expected)
         last_run_result = case_run
 
+        if lang == "sql" and getattr(case_run, "_rows_truncated", False):
+            passed = False
+            local_tip = True
+            diff_hint = f"查询结果超过 {len(case_run.rows)} 行，无法完整比对。请检查筛选或连接条件。"
+            break
         if pdict.get("expected_rows") is not None:
-            if case_run.rows is not None:
+            if case_run.ok and case_run.rows is not None:
                 actual_rows = [list(r) for r in case_run.rows]
                 expected_rows = [list(r) for r in pdict["expected_rows"]]
                 passed, diff_hint = compare_sql_rows(
@@ -431,6 +459,7 @@ def _evaluate_cases(runner, lang: str, code: str, pdict: dict) -> tuple:
                     order=pdict.get("sql_order") or "auto",
                     tie_columns=pdict.get("sql_tie_columns") or (),
                     decimal_columns=pdict.get("sql_decimal_columns") or (),
+                    text_columns=pdict.get("sql_text_columns") or (),
                 )
                 if not passed:
                     break
@@ -511,6 +540,8 @@ def _build_display(lang: str, pdict: dict, run_result, passed: bool = True) -> t
             _format_rows(run_result.rows) if run_result and run_result.rows is not None
             else ((run_result.stdout or "") if run_result else "(空)")
         ) or "(空)"
+        if getattr(run_result, "_rows_truncated", False):
+            actual_display += f"\n（仅显示前 {len(run_result.rows)} 行）"
     else:
         expected_text = _normalize(_expected_output({}, pdict))
         if passed:
@@ -627,14 +658,26 @@ def _judge_open(lang: str, pdict: dict, answer: str, dao: Optional[ProgressDAO] 
                 submitted_at=None) -> JudgeResult:
     """开放题：交 LLM 按 rubric 评分。LLM 不可用时不记录 attempt（不把基础设施故障算成用户失败）。"""
     res = grade_open_answer(lang, pdict, answer)
+    feedback = res["feedback"]
+    if res.get("verdict_reason"):
+        final_verdict = "通过" if res["passed"] else "未通过"
+        reported_verdict = "通过" if res["reported_passed"] else "未通过"
+        feedback = (
+            f"**系统最终判定：{final_verdict}。** {res['verdict_reason']}\n\n"
+            f"**AI 原评建议：{reported_verdict}。** 以下为 AI 点评。\n\n"
+            f"{feedback}"
+        )
     result = JudgeResult(
         passed=res["passed"],
         run_result=None,
-        ai_feedback=res["feedback"],
-        expected_display=pdict.get("reference_answer") or "（开放题，无标准答案）",
+        ai_feedback=feedback,
+        expected_display=(pdict.get("reference_answer") or "（开放题，无标准答案）") if res.get("llm_ok") else "",
         actual_display=answer or "(空)",
         diff_hint="",
         retryable=not res.get("llm_ok"),
+        open_grade=deepcopy(res) if res.get("llm_ok") and (
+            "dimensions" in res or res.get("score") is not None
+        ) else None,
     )
     _pid = str(pdict.get("id") or "")
     if result.retryable and dao is not None and _pid and not _pid.startswith("AI_VARIANT::"):

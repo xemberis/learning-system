@@ -6,7 +6,7 @@ class _FakeRun:
     stderr = ""
 
 
-def test_follow_up_calls_subprocess(monkeypatch):
+def test_follow_up_calls_subprocess(monkeypatch, mock_ai_transport):
     captured = {}
 
     class FakeProc:
@@ -35,7 +35,7 @@ def test_follow_up_calls_subprocess(monkeypatch):
     assert "追问" in captured["cmd"][sys_idx]
 
 
-def test_follow_up_includes_history(monkeypatch):
+def test_follow_up_includes_history(monkeypatch, mock_ai_transport):
     captured = {"prompt": ""}
 
     class FakeProc:
@@ -70,7 +70,7 @@ def test_follow_up_includes_history(monkeypatch):
     assert "原评语" in p
 
 
-def test_follow_up_falls_back_to_deepseek(monkeypatch):
+def test_follow_up_falls_back_to_deepseek(monkeypatch, mock_ai_transport):
     """首选模型失败时 fallback 到链中第二个模型（快档：flash 失败退到 kimi）。"""
     calls = {"n": 0}
 

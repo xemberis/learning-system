@@ -231,7 +231,7 @@ def test_dispatcher层_loader形态与裸dict形态四路一致(monkeypatch, tmp
     assert len(rec.calls) == 4 and all(c == rec.calls[0] for c in rec.calls)
 
 
-def test_dispatcher层_阴性对照_删掉ai_open的judge_mode确实换分支(monkeypatch, tmp_path):
+def test_dispatcher层_阴性对照_删掉ai_open的judge_mode确实换分支(monkeypatch, tmp_path, mock_ai_transport):
     """反向证据：判分确实看 judge_mode——ai_open 题删掉该行后不再走 AI 分支。"""
     f = [x for x in _r_files() if _yaml_of(x).get("judge_mode") == AI_OPEN][0]
     explicit = _yaml_of(f)

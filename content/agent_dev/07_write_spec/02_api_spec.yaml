@@ -13,7 +13,7 @@ starter_code: ""
 rubric:
   - "明确了 HTTP 方法和路径（如 POST /api/register）"
   - "给出了请求 body 的字段和类型（username, password, email 等）"
-  - "列出了成功的 2xx 响应，以及至少两种失败情形。可用不同的 HTTP 错误状态码，也可用同一状态码加可区分的业务错误码"
+  - "说明合适的成功状态码、成功响应体的字段和类型，以及至少两种失败情形的状态码和失败响应体约定。可用不同的 HTTP 错误状态码，也可用同一状态码加可区分的业务错误码。字段名可不同，需写清用途和类型"
   - "说明了校验规则（密码长度、邮箱格式等）"
 reference_answer: |
   POST /api/register
@@ -21,4 +21,4 @@ reference_answer: |
   成功: 201 {"id": int, "username": string, "created_at": ISO8601}
   失败: 400 {"error": "username_taken"} / 400 {"error": "invalid_email"} / 400 {"error": "weak_password"}
 hints:
-  - "想象前端开发者拿到这份文档，能不能直接写请求代码？"
+  - "前端开发者能否按文档构建请求、读取成功返回值，并区分不同失败？"

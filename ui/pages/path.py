@@ -304,11 +304,10 @@ def _emit_path_started(dao: ProgressDAO, path_id: str):
     if dao.get_meta(key):
         return
     try:
-        dao.emit_event("path_started", path_id=path_id)
+        dao.emit_event("path_started", path_id=path_id, once_per_path=True)
     except Exception:  # l930-01：埋点失败不炸整页（甲案 per-item 守卫）
         logger.exception("path_started 埋点失败 path_id=%s", path_id)
         return
-    dao.set_meta(key, "1")
 
 
 def _emit_milestone_completed(dao: ProgressDAO, path_id: str, milestone_id: str):
@@ -317,8 +316,8 @@ def _emit_milestone_completed(dao: ProgressDAO, path_id: str, milestone_id: str)
     if dao.get_meta(key):
         return
     try:
-        dao.emit_event("path_milestone_completed", path_id=path_id, milestone_id=milestone_id)
+        dao.emit_event("path_milestone_completed", path_id=path_id, milestone_id=milestone_id,
+                       once_per_path=True)
     except Exception:  # l930-01：埋点失败不炸整页（甲案 per-item 守卫）
         logger.exception("path_milestone_completed 埋点失败 path_id=%s milestone_id=%s", path_id, milestone_id)
         return
-    dao.set_meta(key, "1")

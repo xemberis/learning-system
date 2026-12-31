@@ -3,7 +3,7 @@ topic: "10_date_funcs"
 difficulty: 2
 tags: ["julianday", "diff"]
 statement: |
-  输出 hire_date 到 `'2026-05-29'` 的天数（向下取整为整数）。
+  计算 `hire_date` 到 `2026-05-29` 相隔的天数。两端都是不含时刻的日期，日差是整数。
   按 id 升序，输出 name 和天数。
 
   Alice 2024-01-15 → 865 天，Bob 2024-06-20 → 708，Cathy 2025-03-10 → 445。
@@ -20,4 +20,4 @@ expected_rows:
 hints:
   - "JULIANDAY(date) 返回浮点数"
   - "相减得到天数差"
-  - "CAST(... AS INTEGER) 向下取整"
+  - "本题日差没有小数部分，可用 CAST(... AS INTEGER) 以整数输出"

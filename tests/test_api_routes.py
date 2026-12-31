@@ -1,4 +1,6 @@
 """FastAPI route integration tests (offline, isolated temp SQLite via LS_PROGRESS_DB)."""
+from dataclasses import replace
+
 from fastapi.testclient import TestClient
 import pytest
 
@@ -68,6 +70,32 @@ def test_practice_judge_draft_history_and_telemetry(client):
         "source": jr["feedback_source"], "verified": True,
     })
     assert fv.status_code == 200
+
+
+@pytest.mark.parametrize("sample, display, expected", [(0, "0", "0"), (None, "", "empty")])
+def test_practice_uses_the_same_scalar_stdin_for_sample_run_and_all_judge_cases(
+        client, monkeypatch, sample, display, expected):
+    from api.routes import practice
+    from core.loader import find_problem
+
+    pid = "python/01_hello_and_vars/01_hello_world"
+    topic, original = find_problem("python", pid)
+    problem = replace(original, tests=[
+        {"stdin": sample, "expected_output": expected},
+        {"stdin": "second\n", "expected_output": "second"},
+    ])
+    monkeypatch.setattr(practice, "find_problem", lambda lang, problem_id: (topic, problem))
+    body = {
+        "lang": "python", "problem_id": pid, "pause_ai": True,
+        "code": 'import sys\nprint(sys.stdin.read().strip() or "empty")',
+    }
+    preview = client.post("/api/practice/run", json=body).json()
+    result = client.post("/api/practice/judge", json=body).json()
+    assert result["passed"] and result["passed_count"] == result["test_count"] == 2
+    assert preview["ok"] and preview["stdout"].strip() == expected
+    assert preview["stdin_used"] == display
+    detail = client.get(f"/api/problems/python/{pid}").json()
+    assert detail["problem"]["sample_stdin"] == display
 
 
 def test_self_check_lock_and_three_state_submit(client):

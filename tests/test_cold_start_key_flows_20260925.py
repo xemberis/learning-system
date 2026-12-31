@@ -19,40 +19,22 @@
 
 🔴 隔离（与同批 `-2805` / `-0f02` 两件同一套三层防护）：
 autouse 把 `LS_PROGRESS_DB` 指到 `tmp_path` 沙盒（防 `core/judge.py:199` 的 `dao or ProgressDAO()` 打到生产库）
-+ 显式 `ProgressDAO(str(tmp_path / ...))` + 每条用例前后复点 `data/progress.db` 字节指纹。
++ 显式 `ProgressDAO(str(tmp_path / ...))` + 每条用例前后核对独立临时默认库及其侧车。
 「测试数据可重置」= 每条用例天然拿全新库，本件**不删任何数据行**（真删属人工闸）。
 
 复跑：
     cd /d/code/learning-system && PYTHONIOENCODING=utf-8 python -m pytest tests/test_cold_start_key_flows_20260925.py -q -rs
 """
-import hashlib
 import sqlite3
-from pathlib import Path
 
 import pytest
-
-REPO = Path(__file__).resolve().parent.parent
-PROD_DB = REPO / "data" / "progress.db"
 
 import core.ai_review as ai_review_mod  # noqa: E402
 from core.judge import judge  # noqa: E402
 from core.progress import ProgressDAO  # noqa: E402
 
 
-def _db_fingerprint(path: Path):
-    if not path.exists():
-        return ("absent", 0, "0" * 8)
-    b = path.read_bytes()
-    wal = path.with_suffix(path.suffix + "-wal")
-    return (len(b), hashlib.sha256(b).hexdigest()[:8], wal.stat().st_size if wal.exists() else -1)
-
-
-@pytest.fixture(autouse=True)
-def prod_db_untouched():
-    before = _db_fingerprint(PROD_DB)
-    yield before
-    after = _db_fingerprint(PROD_DB)
-    assert after == before, f"生产库被本班用例写过！前={before} 后={after}"
+pytestmark = pytest.mark.usefixtures("unchanged_default_progress_db")
 
 
 @pytest.fixture(autouse=True)
@@ -145,7 +127,7 @@ def test_topic_selection_moves_after_progress_is_saved(cold_db):
 
 
 # -------------------------------------------------------- 编辑 → 运行 → 判题 → 反馈 → 保存
-def test_full_chain_on_real_content_problem_persists_every_layer(cold_db):
+def test_full_chain_on_real_content_problem_persists_every_layer(cold_db, mock_ai_transport):
     """环节②③④⑤⑥串跑：真实题库取题 → starter_code 作编辑初值 → 运行 → 判题 → 反馈 → 四表落库。
 
     全程零 stub（`_call_chain` 只被冻成"断线"，仍真跑 review 与离线兜底）。
@@ -260,7 +242,7 @@ def test_saved_progress_is_readable_from_a_fresh_connection(cold_db, tmp_path):
         other.close()
 
 
-def test_two_sandboxes_are_isolated_and_resettable(cold_db, tmp_path):
+def test_two_sandboxes_are_isolated_and_resettable(cold_db, tmp_path, unchanged_default_progress_db):
     """「测试数据可重置」的可执行断言：两个沙盒库互不串写，重开即是冷启动。
 
     这条同时是本仓头号事故的哨兵——若某处回退到默认库（生产库），两侧会同时看到数据。
@@ -283,13 +265,13 @@ def test_two_sandboxes_are_isolated_and_resettable(cold_db, tmp_path):
     try:
         assert _rows(fresh, "attempts") == 0 and _rows(fresh, "learning_events") == 0
         assert fresh.db_path != cold_db.db_path
-        assert fresh.db_path != str(PROD_DB)
+        assert fresh.db_path != str(unchanged_default_progress_db)
     finally:
         fresh.close()
     assert _rows(cold_db, "attempts") == 1, "新库的建立改动了旧库 ⇒ 隔离不成立"
 
 
-def test_progress_db_arg_never_falls_back_to_production(tmp_path):
+def test_progress_db_arg_never_falls_back_to_production(tmp_path, unchanged_default_progress_db):
     """`ProgressDAO()` 无参时的落点由 `LS_PROGRESS_DB` 决定；显式路径优先。
 
     覆盖面自证：无参构造必须落在 autouse 沙盒（不是 data/progress.db），
@@ -298,7 +280,7 @@ def test_progress_db_arg_never_falls_back_to_production(tmp_path):
     import os
     env_target = os.environ["LS_PROGRESS_DB"]
     assert env_target.endswith("env-sandbox.db"), env_target
-    assert PROD_DB.name not in env_target
+    assert env_target != str(unchanged_default_progress_db)
 
     implicit = ProgressDAO()
     try:

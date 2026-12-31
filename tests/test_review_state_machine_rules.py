@@ -11,9 +11,11 @@
 
 🔴 全部用例的库都是 `:memory:`（`ProgressDAO.__init__` 无参会退回默认生产库，故绝不无参构造）。
 """
+import io
 import itertools
 import os
 import re
+import tokenize
 
 import pytest
 
@@ -215,6 +217,19 @@ def test_到期查询只做筛选不设拒绝分支():
 # ==========================================================================
 # C. 「暂停」「手动复习」不是实体（否证钉桩）
 # ==========================================================================
+def _has_pause_state(source):
+    # 保留字段名、SQL、界面文案，跳过只说明历史数据范围的注释。
+    tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+    return any(re.search(r"暂停|paused|suspend|\barchive[_d]?\b", token.string)
+               for token in tokens if token.type != tokenize.COMMENT)
+
+
+def test_暂停态扫描仍识别字段和SQL():
+    assert not _has_pause_state("# read the full archive\nrows = []")
+    assert _has_pause_state("paused = True")
+    assert _has_pause_state("query = 'SELECT archived FROM review_state'")
+
+
 def test_暂停态在本仓不存在将来加了要先红():
     hits = []
     for base in ("core", "ui"):
@@ -222,7 +237,7 @@ def test_暂停态在本仓不存在将来加了要先红():
             for fn in fns:
                 if fn.endswith(".py"):
                     t = open(os.path.join(dp, fn), encoding="utf-8").read()
-                    if re.search(r"暂停|paused|suspend|\barchive[_d]?\b", t):
+                    if _has_pause_state(t):
                         hits.append(os.path.relpath(os.path.join(dp, fn), ROOT))
     assert hits == [], f"「暂停」已在世，本单需按实况重做：{hits}"
 

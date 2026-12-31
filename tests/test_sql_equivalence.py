@@ -100,6 +100,17 @@ def test_people_analytics_accepts_printf_and_round_but_rejects_wrong_precision()
         assert not _judge("01_avg_by_dept", "SELECT department, " + expression + suffix)[0]
 
 
+def test_phone_preserves_text_even_when_only_some_numbers_start_with_zero():
+    clean = "REPLACE(phone, '-', '')"
+    assert _judge("04_replace", f"SELECT name,{clean} AS number FROM users ORDER BY id")[0]
+    with_cleanup = f"WITH clean AS (SELECT id,name,{clean} AS number FROM users)"
+    assert _judge("04_replace", with_cleanup + " SELECT name,CAST(number AS TEXT) FROM clean ORDER BY id")[0]
+    assert not _judge("04_replace", with_cleanup + " SELECT name,CAST(number AS INTEGER) FROM clean ORDER BY id")[0]
+    mixed = "CASE WHEN number LIKE '0%' THEN number ELSE CAST(number AS INTEGER) END"
+    passed, hint = _judge("04_replace", with_cleanup + f" SELECT name,{mixed} FROM clean ORDER BY id")
+    assert not passed and "第 1 行第 2 列应输出文本" in hint
+
+
 def test_recent_hires_both_endpoints_and_future_record():
     base = "SELECT name FROM employees WHERE hire_date >= DATE('2026-05-29', '-365 days')"
     proper = base + " AND hire_date <= '2026-05-29' ORDER BY hire_date"

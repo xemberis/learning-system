@@ -3,6 +3,8 @@ import logging
 import os
 import re
 import time
+import threading
+import weakref
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import List, Optional
@@ -48,6 +50,7 @@ class Problem:
     sql_order: str = "auto"
     sql_tie_columns: list[int] = field(default_factory=list)
     sql_decimal_columns: list[int] = field(default_factory=list)
+    sql_text_columns: list[int] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -78,11 +81,26 @@ _cache_key: dict = {}
 _problem_index: dict = {}
 _file_stamps: dict = {}
 _last_load_errors: List[LoadDiag] = []
+_diagnostics: dict = {}
+_caller = threading.local()
+_state_lock = threading.Lock()
+_course_locks = weakref.WeakValueDictionary()
+_generation = 0
+
+
+def _course_lock(key):
+    # Never hold the shared state lock across I/O or a wait for another reader.
+    with _state_lock:
+        lock = _course_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _course_locks[key] = lock
+        return lock
 
 
 def get_load_diagnostics() -> List[LoadDiag]:
     """最近一次 load_language 实际加载（缓存未命中）收集到的坏文件诊断。"""
-    return list(_last_load_errors)
+    return list(getattr(_caller, "errors", _last_load_errors))
 
 
 def _record_load_error(yaml_path: str, exc: BaseException) -> None:
@@ -95,7 +113,7 @@ def _record_load_error(yaml_path: str, exc: BaseException) -> None:
         tail = full[-60:]
         head_n = 200 - len(tail) - 30  # 30 = 省略标记长度上限余量
         message = full[:head_n] + f"...[中段省略 {len(full) - head_n - 60} 字符]..." + tail
-    _last_load_errors.append(
+    getattr(_caller, "errors", _last_load_errors).append(
         LoadDiag(path=str(yaml_path), error_type=type(exc).__name__,
                  message=message)
     )
@@ -129,7 +147,9 @@ _sig_cache: dict = {}  # lang_dir -> (sig, monotonic_ts)
 def _signature(lang_dir: str) -> tuple:
     """课件和题面使用纳秒时间与文件大小，同错题页的校验口径保持一致。"""
     now = time.monotonic()
-    hit = _sig_cache.get(lang_dir)
+    with _state_lock:
+        generation = _generation
+        hit = _sig_cache.get(lang_dir)
     if hit is not None and now - hit[1] < _SIG_TTL_SEC:
         return hit[0]
     sig = []
@@ -166,17 +186,23 @@ def _signature(lang_dir: str) -> tuple:
 
     _walk(lang_dir, "")
     sig = tuple(sig)
-    _sig_cache[lang_dir] = (sig, now)
+    with _state_lock:
+        if generation == _generation:
+            _sig_cache[lang_dir] = (sig, now)
     return sig
 
 
 def invalidate_cache() -> None:
     """清空题库缓存（含签名 memo）。测试与性能基线使用；正常运行时无需调用。"""
-    _cache.clear()
-    _cache_key.clear()
-    _problem_index.clear()
-    _file_stamps.clear()
-    _sig_cache.clear()
+    global _generation
+    with _state_lock:
+        _generation += 1
+        _cache.clear()
+        _cache_key.clear()
+        _problem_index.clear()
+        _file_stamps.clear()
+        _sig_cache.clear()
+        _diagnostics.clear()
 
 
 def valid_content_component(name: str) -> bool:
@@ -188,17 +214,18 @@ def valid_content_component(name: str) -> bool:
 def refresh_changed_problem(lang: str, problem_id: str, stamp) -> None:
     """页面已观察到文件变化时，避免在两秒签名缓存内把旧题重新挂到新时间戳。"""
     key = (_DEFAULT_CONTENT, lang)
-    stamps = _file_stamps.get(key)
-    if stamps is None or not problem_id.startswith(f"{lang}/"):
-        return
-    relative_path = problem_id[len(lang) + 1:] + ".yaml"
-    if stamps.get(relative_path) != stamp:
-        _sig_cache.pop(os.path.join(_DEFAULT_CONTENT, lang), None)
+    with _course_lock(key), _state_lock:
+        stamps = _file_stamps.get(key)
+        if stamps is None or not problem_id.startswith(f"{lang}/"):
+            return
+        relative_path = problem_id[len(lang) + 1:] + ".yaml"
+        if stamps.get(relative_path) != stamp:
+            _sig_cache.pop(os.path.join(_DEFAULT_CONTENT, lang), None)
 
 
 def load_language(lang: str, content_dir: Optional[str] = None) -> List[Topic]:
     base = content_dir or _DEFAULT_CONTENT
-    _last_load_errors.clear()
+    _caller.errors = []
     if not valid_content_component(lang):
         return []
     lang_dir = os.path.join(base, lang)
@@ -206,10 +233,36 @@ def load_language(lang: str, content_dir: Optional[str] = None) -> List[Topic]:
         return []
 
     key = (base, lang)
-    sig = _signature(lang_dir)
-    if _cache_key.get(key) == sig and key in _cache:
-        return _cache[key]
+    with _course_lock(key):
+        while True:
+            with _state_lock:
+                generation = _generation
+            sig = _signature(lang_dir)
+            with _state_lock:
+                if generation != _generation:
+                    continue
+                if _cache_key.get(key) == sig and key in _cache:
+                    _caller.errors = list(_diagnostics[key])
+                    return _cache[key]
 
+            _caller.errors = []
+            topics = _read_topics(lang, lang_dir)
+            index = {p.id: (topic, p) for topic in topics for p in topic.problems}
+            stamps = dict(sig)
+            with _state_lock:
+                # An explicit invalidation during I/O must win over the old read.
+                if generation != _generation:
+                    continue
+                _cache[key] = topics
+                _cache_key[key] = sig
+                _file_stamps[key] = stamps
+                _problem_index[key] = index
+                _diagnostics[key] = tuple(_caller.errors)
+                _last_load_errors[:] = _caller.errors
+                return topics
+
+
+def _read_topics(lang: str, lang_dir: str) -> List[Topic]:
     topics: List[Topic] = []
     for topic_path in sorted(glob.glob(os.path.join(lang_dir, "*/"))):
         slug = os.path.basename(os.path.normpath(topic_path))
@@ -255,10 +308,6 @@ def load_language(lang: str, content_dir: Optional[str] = None) -> List[Topic]:
             problems=problems,
         ))
 
-    _cache[key] = topics
-    _cache_key[key] = sig
-    _file_stamps[key] = dict(sig)
-    _problem_index[key] = {problem.id: (topic, problem) for topic in topics for problem in topic.problems}
     return topics
 
 
@@ -311,14 +360,16 @@ def _build_problem(lang: str, slug: str, yaml_path: str, data: dict) -> Problem:
         sql_order=data.get("sql_order", "auto"),
         sql_tie_columns=data.get("sql_tie_columns") or [],
         sql_decimal_columns=data.get("sql_decimal_columns") or [],
+        sql_text_columns=data.get("sql_text_columns") or [],
     )
 
 
 def find_problem(lang: str, problem_id: str, content_dir: Optional[str] = None):
     topics = load_language(lang, content_dir)
     key = (content_dir or _DEFAULT_CONTENT, lang)
-    if topics is _cache.get(key) and key in _problem_index:
-        return _problem_index[key].get(problem_id, (None, None))
+    with _state_lock:
+        if topics is _cache.get(key) and key in _problem_index:
+            return _problem_index[key].get(problem_id, (None, None))
     for t in topics:
         for p in t.problems:
             if p.id == problem_id:

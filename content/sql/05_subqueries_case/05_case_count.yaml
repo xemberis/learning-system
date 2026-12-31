@@ -7,7 +7,7 @@ statement: |
   - 及格人数（score >= 60）
   - 不及格人数（< 60）
 
-  返回**一行两列** `pass_n fail_n`。期望：4 1（数据里 David=55 是 fail）。
+  返回**一行两列** `pass_n`、`fail_n`。Frank 正好 60 分，计入及格人数。
 starter_code: |
   -- SELECT
   --   SUM(CASE WHEN score>=60 THEN 1 ELSE 0 END) AS pass_n,
@@ -16,9 +16,9 @@ starter_code: |
 
 setup_sql: |
   CREATE TABLE students (id INTEGER, name TEXT, score INTEGER);
-  INSERT INTO students VALUES (1,'Alice',92),(2,'Bob',87),(3,'Cathy',75),(4,'David',55),(5,'Eve',95);
+  INSERT INTO students VALUES (1,'Alice',92),(2,'Bob',87),(3,'Cathy',75),(4,'David',55),(5,'Eve',95),(6,'Frank',60);
 expected_rows:
-  - [4, 1]
+  - [5, 1]
 hints:
   - "SUM(CASE WHEN 条件 THEN 1 ELSE 0 END) 是 SQL 计数的常用招"
   - "返回一行两列——分别给两个聚合起别名"

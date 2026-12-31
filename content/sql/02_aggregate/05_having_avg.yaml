@@ -3,15 +3,18 @@ topic: "02_aggregate"
 difficulty: 3
 tags: ["having", "avg", "group_by"]
 statement: |
-  `employees` 表按 `department` 分组，输出平均薪资 > 100 的组（列：department, avg_salary），按 avg 降序。
+  按 `department` 分组，找出平均薪资严格大于 100 的部门。
+  输出 `department`、`avg_salary`，按平均薪资降序排列。
 starter_code: |
   -- SELECT department, AVG(salary) AS avg_salary FROM employees GROUP BY department HAVING ...
 setup_sql: |
   CREATE TABLE employees (id INTEGER, name TEXT, department TEXT, salary REAL);
   INSERT INTO employees VALUES (1,'A','eng',100),(2,'B','eng',120),(3,'C','hr',90),(4,'D','hr',95),(5,'E','eng',110);
+  INSERT INTO employees VALUES (6,'F','ops',100),(7,'G','sales',130);
 expected_rows:
+  - ["sales", 130.0]
   - ["eng", 110.0]
 hints:
   - "对分组后的聚合值过滤要用 HAVING，不是 WHERE"
   - "AVG(salary) > 100 写在 HAVING 里"
-  - "hr 组均值 92.5 会被过滤掉，只剩 eng"
+  - "ops 组的均值正好是 100，也要排除"

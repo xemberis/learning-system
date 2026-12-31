@@ -9,7 +9,7 @@ import {
   Check,
   LayoutList,
   Focus,
-  Sparkles,
+  Loader2,
 } from 'lucide-react';
 import { api, problemUrl } from '../lib/api';
 import { invalidateCache, useCachedQuery } from '../lib/cache';
@@ -76,10 +76,10 @@ function ScoreRing({ correct, total }: { correct: number; total: number }) {
         />
       </svg>
       <div className="absolute text-center tabular-nums">
-        <div className="text-xl font-bold text-[#154A3A]">
+        <div className="text-xl font-bold text-[#144435]">
           {correct}/{total}
         </div>
-        <div className="text-[10px] font-semibold text-[#657975]">{pct}%</div>
+        <div className="text-[10px] font-semibold text-[#536863]">{pct}%</div>
       </div>
     </div>
   );
@@ -144,16 +144,16 @@ export function DiagnosticPage() {
   if (loading && !data) return <DiagnosticSkeleton />;
 
   const renderQuestionCard = (q: DiagQuestion, idx: number) => (
-    <div key={q.id} className="studio-card rounded-2xl p-6 space-y-4">
-      <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-2 text-xs font-semibold text-[#154A3A]">
-          <span className="rounded-md bg-[#EAF4EE] px-2 py-0.5 tabular-nums">
+    <div key={q.id} className="studio-card rounded-xl p-5 sm:p-6 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex min-w-0 items-center gap-2 text-xs font-semibold text-[#144435]">
+          <span className="shrink-0 rounded-md bg-[#EAF4EE] px-2 py-0.5 tabular-nums">
             第 {idx + 1} / {questions.length} 题
           </span>
-          <span className="text-[#657975]">{q.topic_name}</span>
+          <span className="truncate text-[#536863]">{q.topic_name}</span>
         </span>
         {answers[q.id] !== undefined && (
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#138A6E]">
+          <span className="inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[#138A6E]">
             <Check className="h-3.5 w-3.5" /> 已作答
           </span>
         )}
@@ -169,25 +169,25 @@ export function DiagnosticPage() {
               key={opt}
               type="button"
               onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: optIdx }))}
-              className={`group flex w-full items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left text-sm transition-all ${
+              className={`group flex w-full items-start justify-between gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors ${
                 selected
-                  ? 'border-[#1F6852] bg-[#EAF4EE]/80 font-semibold text-[#154A3A] shadow-2xs'
-                  : 'border-[#122B24]/10 bg-white text-[#152522] hover:border-[#1F6852]/40 hover:bg-[#F9FBFA]'
+                  ? 'border-[#1F6852] bg-[#EAF4EE]/80 font-semibold text-[#144435] shadow-2xs'
+                  : 'border-[#102821]/10 bg-white text-[#13221F] hover:border-[#1F6852]/40 hover:bg-[#F8FAF9]'
               }`}
             >
-              <span className="flex items-center gap-3">
+              <span className="flex min-w-0 flex-1 items-start gap-3">
                 <span
-                  className={`grid h-6 w-6 shrink-0 place-items-center rounded-lg font-mono text-xs font-bold transition-colors ${
+                  className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-md font-mono text-xs font-bold transition-colors ${
                     selected
                       ? 'bg-[#1F6852] text-white'
-                      : 'border border-[#122B24]/12 bg-[#F5F7F6] text-[#657975] group-hover:border-[#1F6852]/40'
+                      : 'border border-[#102821]/12 bg-[#F4F6F5] text-[#536863] group-hover:border-[#1F6852]/40'
                   }`}
                 >
                   {OPTION_KEYS[optIdx] || optIdx + 1}
                 </span>
-                <span>{opt}</span>
+                <span className="min-w-0 flex-1 break-words leading-6">{opt}</span>
               </span>
-              {selected && <CheckCircle2 className="h-4 w-4 shrink-0 text-[#1F6852]" />}
+              {selected && <CheckCircle2 className="mt-1 h-4 w-4 shrink-0 text-[#1F6852]" />}
             </button>
           );
         })}
@@ -200,10 +200,10 @@ export function DiagnosticPage() {
   return (
     <div className="page-enter mx-auto max-w-4xl space-y-5">
       {/* Editorial Header */}
-      <header className="flex flex-wrap items-end justify-between gap-3 border-b border-[#122B24]/8 pb-4">
+      <header className="flex flex-wrap items-end justify-between gap-3 border-b border-[#102821]/8 pb-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#152522]">学习诊断</h1>
-          <p className="mt-1 text-sm text-[#657975]">
+          <h1 className="text-2xl font-bold tracking-tight text-[#13221F]">学习诊断</h1>
+          <p className="mt-1 text-sm text-[#536863]">
             2 分钟 6 道离线快速题，帮你定位最合适的起点，不限制后续自由选课。
           </p>
         </div>
@@ -213,7 +213,7 @@ export function DiagnosticPage() {
               type="button"
               onClick={() => setViewMode('focus')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                viewMode === 'focus' ? 'bg-white text-[#154A3A] shadow-2xs' : 'text-[#657975] hover:text-[#152522]'
+                viewMode === 'focus' ? 'bg-white text-[#144435] shadow-2xs' : 'text-[#536863] hover:text-[#13221F]'
               }`}
             >
               <Focus className="h-3.5 w-3.5" />
@@ -223,7 +223,7 @@ export function DiagnosticPage() {
               type="button"
               onClick={() => setViewMode('all')}
               className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-                viewMode === 'all' ? 'bg-white text-[#154A3A] shadow-2xs' : 'text-[#657975] hover:text-[#152522]'
+                viewMode === 'all' ? 'bg-white text-[#144435] shadow-2xs' : 'text-[#536863] hover:text-[#13221F]'
               }`}
             >
               <LayoutList className="h-3.5 w-3.5" />
@@ -236,14 +236,14 @@ export function DiagnosticPage() {
       {!isQuizMode && result ? (
         <div className="space-y-5">
           {/* Visual Result Summary Card */}
-          <div className="studio-card flex flex-col gap-5 rounded-2xl p-6 sm:flex-row sm:items-center">
+          <div className="studio-card flex flex-col gap-5 rounded-xl p-6 sm:flex-row sm:items-center">
             <ScoreRing correct={result.total_correct} total={result.total_questions} />
             <div className="min-w-0 flex-1 space-y-2.5">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-[#EAF4EE] px-2.5 py-0.5 text-xs font-semibold text-[#154A3A]">
-                <Sparkles className="h-3.5 w-3.5" />
-                诊断完成 · 起点建议已生成
+              <div className="inline-flex items-center gap-1.5 rounded-md bg-[#EAF4EE] px-2.5 py-0.5 text-xs font-semibold text-[#144435]">
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>诊断完成 · 起点建议已生成</span>
               </div>
-              <p className="text-sm leading-6 text-[#152522]">{result.recommendation.message}</p>
+              <p className="break-words text-sm leading-6 text-[#13221F]">{result.recommendation.message}</p>
 
               {/* Topic mastery pills */}
               {review.length > 0 && (
@@ -252,7 +252,7 @@ export function DiagnosticPage() {
                     <span
                       key={row.id}
                       className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                        row.correct ? 'bg-[#EAF4EE] text-[#154A3A]' : 'bg-[#FFF0F1] text-[#B92E3D]'
+                        row.correct ? 'bg-[#EAF4EE] text-[#144435]' : 'bg-[#FFF0F1] text-[#B92E3D]'
                       }`}
                     >
                       {row.correct ? <CheckCircle2 className="h-3 w-3" /> : <XCircle className="h-3 w-3" />}
@@ -268,14 +268,15 @@ export function DiagnosticPage() {
                   onClick={() =>
                     navigate(`/paths/${result.recommendation.path}?focus=${result.recommendation.milestone}`)
                   }
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#1F6852] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#154A3A]"
+                  className="btn-tactile inline-flex items-center gap-1.5 rounded-lg bg-[#1F6852] px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#144435]"
                 >
-                  按推荐开始学习 <ArrowRight className="h-3.5 w-3.5" />
+                  <span>按推荐开始学习</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => navigate('/paths')}
-                  className="rounded-xl border border-[#122B24]/12 bg-white px-4 py-2 text-xs font-semibold text-[#152522] hover:bg-[#F5F7F6]"
+                  className="btn-tactile rounded-lg border border-[#102821]/12 bg-white px-4 py-2 text-xs font-semibold text-[#13221F] hover:bg-[#F4F6F5]"
                 >
                   我自己选路径
                 </button>
@@ -286,7 +287,7 @@ export function DiagnosticPage() {
                     setActiveIdx(0);
                     setRetaking(true);
                   }}
-                  className="inline-flex items-center gap-1 rounded-xl border border-[#122B24]/10 bg-white px-3.5 py-2 text-xs font-semibold text-[#657975] hover:text-[#152522]"
+                  className="btn-tactile inline-flex items-center gap-1 rounded-lg border border-[#102821]/10 bg-white px-3.5 py-2 text-xs font-semibold text-[#536863] hover:text-[#13221F]"
                 >
                   <RotateCcw className="h-3.5 w-3.5" /> 重新测试
                 </button>
@@ -298,13 +299,13 @@ export function DiagnosticPage() {
           {review.length > 0 && (
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold text-[#152522]">逐题解析（错题优先）</h2>
+                <h2 className="text-sm font-bold text-[#13221F]">逐题解析（错题优先）</h2>
                 <div className="inline-flex rounded-xl bg-[#EAEFEC] p-0.5 text-xs">
                   <button
                     type="button"
                     onClick={() => setReviewFilter('all')}
                     className={`rounded-lg px-2.5 py-1 font-semibold ${
-                      reviewFilter === 'all' ? 'bg-white text-[#154A3A] shadow-2xs' : 'text-[#657975]'
+                      reviewFilter === 'all' ? 'bg-white text-[#144435] shadow-2xs' : 'text-[#536863]'
                     }`}
                   >
                     全部 ({review.length})
@@ -313,7 +314,7 @@ export function DiagnosticPage() {
                     type="button"
                     onClick={() => setReviewFilter('wrong')}
                     className={`rounded-lg px-2.5 py-1 font-semibold ${
-                      reviewFilter === 'wrong' ? 'bg-white text-[#B92E3D] shadow-2xs' : 'text-[#657975]'
+                      reviewFilter === 'wrong' ? 'bg-white text-[#B92E3D] shadow-2xs' : 'text-[#536863]'
                     }`}
                   >
                     仅看错题 ({review.filter((r) => !r.correct).length})
@@ -322,20 +323,20 @@ export function DiagnosticPage() {
               </div>
 
               {visibleReview.length === 0 ? (
-                <div className="studio-card rounded-2xl p-6 text-center text-sm text-[#154A3A]">
+                <div className="studio-card rounded-xl p-6 text-center text-sm text-[#144435]">
                   全部答对，没有错题！
                 </div>
               ) : (
                 visibleReview.map((row) => (
-                  <div key={row.id} className="studio-card rounded-2xl p-5 space-y-3">
+                  <div key={row.id} className="studio-card rounded-xl p-5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-sm font-bold text-[#152522]">
+                      <div className="flex min-w-0 items-center gap-2 text-sm font-bold text-[#13221F]">
                         {row.correct ? (
-                          <CheckCircle2 className="h-4 w-4 text-[#138A6E]" />
+                          <CheckCircle2 className="h-4 w-4 shrink-0 text-[#138A6E]" />
                         ) : (
-                          <XCircle className="h-4 w-4 text-[#C83E4D]" />
+                          <XCircle className="h-4 w-4 shrink-0 text-[#C83E4D]" />
                         )}
-                        <span>
+                        <span className="break-words">
                           第 {row.number} 题 · {row.topic_name}
                         </span>
                       </div>
@@ -350,28 +351,29 @@ export function DiagnosticPage() {
                               }),
                             )
                           }
-                          className="rounded-lg border border-[#1F6852]/30 bg-[#EAF4EE]/60 px-3 py-1 text-xs font-semibold text-[#154A3A] hover:bg-[#EAF4EE]"
+                          className="inline-flex max-w-full items-center gap-1 rounded-lg border border-[#1F6852]/30 bg-[#EAF4EE]/60 px-3 py-1 text-xs font-semibold text-[#144435] transition-colors hover:bg-[#EAF4EE]"
                         >
-                          去学「{row.topic_name}」→
+                          <span className="truncate">去学「{row.topic_name}」</span>
+                          <ArrowRight className="h-3.5 w-3.5 shrink-0" />
                         </button>
                       )}
                     </div>
                     <MarkdownView content={row.question} />
                     <div className="flex flex-wrap gap-2 text-xs">
                       <span
-                        className={`rounded-lg px-2.5 py-1 font-medium ${
-                          row.correct ? 'bg-[#EAF4EE] text-[#154A3A]' : 'bg-[#FFF0F1] text-[#9D2E3C]'
+                        className={`max-w-full break-words rounded-lg px-2.5 py-1 font-medium ${
+                          row.correct ? 'bg-[#EAF4EE] text-[#144435]' : 'bg-[#FFF0F1] text-[#9D2E3C]'
                         }`}
                       >
                         你的选择：{row.selected}
                       </span>
                       {!row.correct && (
-                        <span className="rounded-lg bg-[#EAF4EE] px-2.5 py-1 font-semibold text-[#154A3A]">
+                        <span className="max-w-full break-words rounded-lg bg-[#EAF4EE] px-2.5 py-1 font-semibold text-[#144435]">
                           正确选项：{row.expected}
                         </span>
                       )}
                     </div>
-                    <div className="rounded-xl bg-[#F7F9F8] px-3.5 py-2.5 text-xs leading-5 text-[#435753]">
+                    <div className="break-words rounded-lg bg-[#F7F9F8] px-3.5 py-2.5 text-xs leading-5 text-[#3B504B]">
                       {row.explanation}
                     </div>
                   </div>
@@ -384,20 +386,20 @@ export function DiagnosticPage() {
         <div className="space-y-4">
           {/* Interactive Progress Rail */}
           {questions.length > 0 && (
-            <div className="studio-card rounded-2xl p-4 space-y-3">
+            <div className="studio-card rounded-xl p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-[#152522] tabular-nums">
+                <span className="font-semibold text-[#13221F] tabular-nums">
                   已完成 {answeredCount} / {questions.length} 题
                 </span>
                 {viewMode === 'focus' && (
-                  <span className="hidden text-[#657975] sm:inline">
+                  <span className="hidden text-[#536863] sm:inline">
                     快捷键：数字键 1–4 选答案 · ← / → 切题
                   </span>
                 )}
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E5EEE9]">
                 <div
-                  className="h-full rounded-full bg-[#1F6852] transition-[width] duration-200"
+                  className="h-full rounded-full bg-[#1F6852] transition-[width] duration-200 ease-[cubic-bezier(0.23,1,0.32,1)]"
                   style={{ width: `${Math.round((answeredCount / questions.length) * 100)}%` }}
                 />
               </div>
@@ -417,8 +419,8 @@ export function DiagnosticPage() {
                         active
                           ? 'border-[#1F6852] bg-[#1F6852] text-white'
                           : done
-                            ? 'border-[#B8DCCB] bg-[#EAF4EE] text-[#154A3A]'
-                            : 'border-[#122B24]/10 bg-white text-[#657975] hover:bg-[#F5F7F6]'
+                            ? 'border-[#B8DCCB] bg-[#EAF4EE] text-[#144435]'
+                            : 'border-[#102821]/10 bg-white text-[#536863] hover:bg-[#F5F7F6]'
                       }`}
                     >
                       <span>{idx + 1}</span>
@@ -445,7 +447,7 @@ export function DiagnosticPage() {
                   type="button"
                   disabled={activeIdx === 0}
                   onClick={() => setActiveIdx((i) => Math.max(0, i - 1))}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#122B24]/12 bg-white px-4 py-2 text-xs font-semibold text-[#152522] hover:bg-[#F5F7F6] disabled:opacity-40"
+                  className="btn-tactile inline-flex items-center gap-1.5 rounded-lg border border-[#102821]/12 bg-white px-4 py-2 text-xs font-semibold text-[#13221F] hover:bg-[#F4F6F5] disabled:opacity-40"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
                   上一题
@@ -454,7 +456,7 @@ export function DiagnosticPage() {
                   <button
                     type="button"
                     onClick={() => navigate('/paths')}
-                    className="rounded-xl px-3 py-2 text-xs font-medium text-[#657975] hover:text-[#152522]"
+                    className="rounded-lg px-3 py-2 text-xs font-medium text-[#536863] transition-colors hover:text-[#13221F]"
                   >
                     跳过诊断
                   </button>
@@ -462,18 +464,21 @@ export function DiagnosticPage() {
                     <button
                       type="button"
                       onClick={() => setActiveIdx((i) => Math.min(questions.length - 1, i + 1))}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#1F6852] px-5 py-2 text-xs font-semibold text-white hover:bg-[#154A3A]"
+                      className="btn-tactile inline-flex items-center gap-1.5 rounded-lg bg-[#1F6852] px-5 py-2 text-xs font-semibold text-white hover:bg-[#144435]"
                     >
-                      下一题 <ArrowRight className="h-3.5 w-3.5" />
+                      <span>下一题</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   ) : (
                     <button
                       type="button"
                       disabled={submitting}
+                      aria-busy={submitting}
                       onClick={submit}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#1F6852] px-6 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#154A3A] disabled:opacity-50"
+                      className="btn-tactile inline-flex items-center gap-1.5 rounded-lg bg-[#1F6852] px-6 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#144435] disabled:opacity-65"
                     >
-                      {submitting ? '正在评估…' : '提交诊断'}
+                      {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                      <span>{submitting ? '正在评估…' : '提交诊断'}</span>
                     </button>
                   )}
                 </div>
@@ -486,15 +491,17 @@ export function DiagnosticPage() {
                 <button
                   type="button"
                   disabled={submitting}
+                  aria-busy={submitting}
                   onClick={submit}
-                  className="rounded-xl bg-[#1F6852] px-6 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[#154A3A] disabled:opacity-50"
+                  className="btn-tactile inline-flex items-center gap-1.5 rounded-lg bg-[#1F6852] px-6 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-[#144435] disabled:opacity-65"
                 >
-                  {submitting ? '正在评估…' : '提交诊断'}
+                  {submitting && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                  <span>{submitting ? '正在评估…' : '提交诊断'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => navigate('/paths')}
-                  className="rounded-xl border border-[#122B24]/12 bg-white px-5 py-2.5 text-sm font-semibold text-[#152522] hover:bg-[#F5F7F6]"
+                  className="btn-tactile rounded-lg border border-[#102821]/12 bg-white px-5 py-2.5 text-sm font-semibold text-[#13221F] hover:bg-[#F4F6F5]"
                 >
                   跳过诊断
                 </button>

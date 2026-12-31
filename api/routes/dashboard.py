@@ -70,9 +70,9 @@ def get_dashboard(
     cross = cross_recommend(n=3, dao=dao, pause_ai=pause_ai)
 
     # Review health
-    review_health = dao.review_health_stats()
-    avg_interval = dao.conn.execute("SELECT AVG(interval_days) FROM review_state").fetchone()[0] or 0
-    review_health["avg_interval"] = round(float(avg_interval), 1)
+    review_health = dao.review_health_stats(
+        (lang, pid) for lang, ids in courses.items() for pid in ids
+    )
 
     # Achievements
     ach_progress = get_progress_summary(dao)

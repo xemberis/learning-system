@@ -1,7 +1,9 @@
 """Course topics, problem detail, judge, drafts, history, variants, chat, and telemetry."""
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
 import sqlite3
 from types import SimpleNamespace
@@ -23,14 +25,15 @@ from api.schemas import (
 )
 from core.ai_generate import generate_variant
 from core.ai_review import ask_lesson, follow_up, is_degraded_feedback
-from core.behavior_diag import diagnose_problem_state
+from core.behavior_diag import diagnose_problem_state, extract_behavior_signals
 from core.config import ai_disabled, is_public_deploy
-from core.judge import LOCAL_TIP_PREFIX, JudgeResult, PendingSave, _RUNNERS, judge, save_judgement
+from core.judge import LOCAL_TIP_PREFIX, JudgeResult, PendingSave, _RUNNERS, case_stdin, judge, save_judgement
 from core.loader import find_problem, load_language
 from core.metacognition import calibration_outcome, content_version_hash, normalize_confidence
 from core.progress import ProgressDAO, format_local_ts
 from core.runners import error_feedback
-from core.self_check import exercise_page, saved_check, transfer_readiness
+from core.self_check import FIRST_ANSWER_PREFIX, exercise_page, saved_check, transfer_readiness
+from core.sql_equivalence import requires_outer_sort
 from ui.components import ALL_LANGS, LANG_META
 
 router = APIRouter(prefix="/api", tags=["practice"])
@@ -154,7 +157,8 @@ def get_problem_detail(
             draft = {"code": raw_draft[0], "saved_at": format_local_ts(raw_draft[1])}
 
     hist_rows = dao.problem_attempts(lang, problem.id, limit=10)
-    telem_events = dao.events_by_type(("attempt_telemetry", "self_check_assessed"), lang=lang, problem_id=problem.id, limit=10)
+    signals = extract_behavior_signals(dao, days=None, problem_key=(lang, problem.id), ratings_only=True)
+    telem_events = signals["telemetry_by_problem"].get((lang, problem.id), [])
     skip_events = dao.events_by_type(("problem_skipped",), lang=lang, problem_id=problem.id, limit=5)
     topic_statuses = dao.statuses_for(lang, (p.id for p in topic.problems))
     has_unseen_sibling = any(p.id != problem.id and topic_statuses.get(p.id) is None for p in topic.problems)
@@ -163,9 +167,9 @@ def get_problem_detail(
     self_check_info = None
     if problem.judge_mode == "self_check":
         page, phase, due = exercise_page(problem, topic, dao)
-        first_raw = dao.get_meta(f"pilot:first:{phase}:{problem.id}")
+        first_raw = dao.get_meta(f"{FIRST_ANSWER_PREFIX}{phase}:{problem.id}")
         first = json.loads(first_raw) if first_raw else None
-        first_res = saved_check(dao, problem.id, first) if first else None
+        first_res = saved_check(dao, problem.id, page, first) if first else None
         self_check_info = {
             "phase": phase,
             "due_at": due.isoformat() if due else None,
@@ -208,8 +212,11 @@ def get_problem_detail(
             "starter_code": problem.starter_code,
             "setup_sql": problem.setup_sql,
             "sql_tables": _parse_sql_tables(problem.setup_sql) if lang == "sql" else [],
-            "sample_stdin": (problem.tests[0].get("stdin", "") if problem.tests and isinstance(problem.tests[0], dict) else None),
+            "sample_stdin": (case_stdin(problem.tests[0]) if problem.tests and isinstance(problem.tests[0], dict) else None),
             "multi_row_sql": lang == "sql" and len(problem.expected_rows or []) > 1,
+            "sql_requires_order": lang == "sql" and requires_outer_sort(
+                problem.sql_order or "auto", len(problem.expected_rows or [])
+            ),
             "hints": problem.hints or [],
             "judge_mode": problem.judge_mode,
             "rubric": problem.rubric,
@@ -224,6 +231,30 @@ def get_problem_detail(
         "attempt_count": dao.attempt_count(lang, problem.id),
         "self_check": self_check_info,
     }
+
+
+def _display_cell(value):
+    """Encode only values that a browser cannot round-trip as JSON primitives."""
+    if isinstance(value, bytes):
+        return {"sql_type": "BLOB", "text": f"X'{value.hex().upper()}'"}
+    if type(value) is int and abs(value) >= 2**53:
+        return {"sql_type": "INTEGER", "text": str(value)}
+    if isinstance(value, float) and not math.isfinite(value):
+        text = "NaN" if math.isnan(value) else ("Infinity" if value > 0 else "-Infinity")
+        return {"sql_type": "REAL", "text": text}
+    return value
+
+
+def _display_rows(rows, limit):
+    return [[_display_cell(cell) for cell in row] for row in rows[:limit]]
+
+
+def _preview_rows(result, limit):
+    """Return a page, minimum known row count and whether more rows might exist."""
+    if result is None or result.rows is None:
+        return None, 0, False
+    incomplete = getattr(result, "_rows_truncated", False)
+    return _display_rows(result.rows, limit), len(result.rows) + int(incomplete), incomplete
 
 
 @router.post("/practice/run")
@@ -249,7 +280,7 @@ def run_sandbox(body: RunRequest):
     if body.stdin is not None:
         stdin_val = body.stdin
     elif tests and isinstance(tests, list) and isinstance(tests[0], dict):
-        stdin_val = str(tests[0].get("stdin", ""))
+        stdin_val = case_stdin(tests[0])
     else:
         stdin_val = ""
 
@@ -262,13 +293,7 @@ def run_sandbox(body: RunRequest):
     err_headline = error_feedback.headline(err_kind) if not run_res.ok else ""
     hint = error_feedback.friendly_hint(body.lang, err_text) if (not run_res.ok and err_text) else ""
 
-    rows_out = None
-    row_count = 0
-    truncated = False
-    if run_res.rows is not None:
-        row_count = len(run_res.rows)
-        rows_out = run_res.rows[:200]
-        truncated = row_count > 200
+    rows_out, row_count, incomplete = _preview_rows(run_res, 200)
 
     return {
         "ok": run_res.ok,
@@ -279,7 +304,8 @@ def run_sandbox(body: RunRequest):
         "headers": getattr(run_res, "_headers", None),
         "rows": rows_out,
         "row_count": row_count,
-        "truncated": truncated,
+        "row_count_is_lower_bound": incomplete,
+        "truncated": row_count > len(rows_out or []),
         "error_line": err_line,
         "error_kind": err_kind,
         "error_headline": err_headline,
@@ -309,16 +335,13 @@ def judge_submission(body: JudgeRequest, dao: ProgressDAO = Depends(get_dao)):
     else:
         feedback_source = "ai_review"
 
-    # Extract open-question structured dimensions if graded
+    # 使用这次提交自身的回执。重放记录只有原判定和点评，不拼接进程缓存里的评分。
     grade_meta = None
-    if res.pending_save and res.pending_save.grade:
-        grade_meta = res.pending_save.grade
-    elif not body.is_variant and getattr(problem_obj, "judge_mode", None) == "ai_open" and not res.retryable:
-        from core.ai_review import _cached_open_result
-        grade_meta = _cached_open_result(body.lang, body.problem_id, body.code)
+    if not body.is_variant and not res.retryable and not res.replayed:
+        grade_meta = res.pending_save.grade if res.pending_save else res.open_grade
 
     conf = normalize_confidence(body.confidence)
-    cal = calibration_outcome(conf, res.passed)
+    cal = "unrated" if res.retryable else calibration_outcome(conf, res.passed)
     if (not body.is_variant and not res.retryable and not res.replayed
             and res.pending_save is None and not is_public_deploy()):
         dur = None
@@ -357,6 +380,7 @@ def judge_submission(body: JudgeRequest, dao: ProgressDAO = Depends(get_dao)):
             "ai_feedback": res.ai_feedback,
             "grade": ps.grade,
             "submitted_at": ps.submitted_at,
+            "recovery_id": ps.recovery_id,
         }
 
     ref_answer = None
@@ -375,17 +399,15 @@ def judge_submission(body: JudgeRequest, dao: ProgressDAO = Depends(get_dao)):
         else ""
     )
     sql_headers = getattr(res.run_result, "_headers", None) if (body.lang == "sql" and res.run_result) else None
-    actual_rows = (
-        res.run_result.rows[:100]
-        if (body.lang == "sql" and res.run_result and res.run_result.rows is not None)
-        else None
-    )
+    actual_rows, actual_count, incomplete = _preview_rows(res.run_result if body.lang == "sql" else None, 100)
     raw_expected_rows = (
         problem_obj.get("expected_rows")
         if isinstance(problem_obj, dict)
         else getattr(problem_obj, "expected_rows", None)
     )
-    expected_rows_out = raw_expected_rows[:100] if (body.lang == "sql" and raw_expected_rows is not None) else None
+    expected_rows_out = _display_rows(raw_expected_rows, 100) if (
+        body.lang == "sql" and res.passed and raw_expected_rows is not None
+    ) else None
 
     return {
         "passed": res.passed,
@@ -410,6 +432,9 @@ def judge_submission(body: JudgeRequest, dao: ProgressDAO = Depends(get_dao)):
         "error_headline": err_headline,
         "sql_headers": sql_headers,
         "actual_rows": actual_rows,
+        "actual_row_count": actual_count,
+        "row_count_is_lower_bound": incomplete,
+        "expected_row_count": len(raw_expected_rows) if expected_rows_out is not None else None,
         "expected_rows": expected_rows_out,
         "pending_save": pending_payload,
         "calibration": cal,
@@ -436,7 +461,13 @@ def judge_submission(body: JudgeRequest, dao: ProgressDAO = Depends(get_dao)):
 def retry_pending_save(body: PendingSaveRequest, dao: ProgressDAO = Depends(get_dao)):
     if is_public_deploy():
         raise HTTPException(status_code=403, detail="公开部署模式不保存进度")
-    pending = PendingSave(body.lang, body.pid, body.code, body.difficulty, body.grade, body.submitted_at)
+    recovery_id = body.recovery_id
+    if recovery_id is None and body.submitted_at is not None:
+        # Older clients already sent a stable timestamp but had no explicit receipt.
+        identity = json.dumps((body.lang, body.pid, body.code, body.submitted_at)).encode("ascii")
+        recovery_id = "legacy:" + hashlib.sha256(identity).hexdigest()
+    pending = PendingSave(body.lang, body.pid, body.code, body.difficulty, body.grade,
+                          submitted_at=body.submitted_at, recovery_id=recovery_id)
     original = JudgeResult(body.passed, None, body.ai_feedback, "", "", pending_save=pending)
     saved = save_judgement(original, dao)
     return {
@@ -518,6 +549,10 @@ def create_variant(body: VariantRequest):
     variant = generate_variant(body.lang, problem.to_dict())
     if not variant:
         raise HTTPException(status_code=503, detail="AI 出题暂时不可用或超时，请稍后再试")
+    if body.lang == "sql":
+        variant["sql_requires_order"] = requires_outer_sort(
+            variant.get("sql_order") or "auto", len(variant.get("expected_rows") or [])
+        )
     return {"variant": variant}
 
 

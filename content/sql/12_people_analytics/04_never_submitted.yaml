@@ -8,8 +8,8 @@ statement: |
   请找出在 employees 花名册里、但在 surveys 表里**没有任何记录**的员工，
   输出他们的名字，按名字排序。
 
-  提示：普通 JOIN 会把没交问卷的人**直接丢掉**；要用 `LEFT JOIN` 保留所有员工，
-  再挑出 surveys 那边为空（`IS NULL`）的。
+  用 `LEFT JOIN` 保留所有员工，再找右表没有匹配员工编号的行。
+  有问卷记录但未填写敬业度的人仍算已提交。
 setup_sql: |
   CREATE TABLE employees (emp_id INTEGER, name TEXT, department TEXT, hire_date TEXT);
   INSERT INTO employees VALUES (1001,'Alice','Sales','2024-01-15');
@@ -21,7 +21,7 @@ setup_sql: |
   INSERT INTO employees VALUES (1007,'Grace','Sales','2025-11-05');
   INSERT INTO employees VALUES (1008,'Heidi','Engineering','2025-03-22');
   CREATE TABLE surveys (emp_id INTEGER, engagement INTEGER, submit_date TEXT);
-  INSERT INTO surveys VALUES (1001,4,'2026-05-01');
+  INSERT INTO surveys VALUES (1001,NULL,'2026-05-01');
   INSERT INTO surveys VALUES (1002,5,'2026-05-01');
   INSERT INTO surveys VALUES (1003,3,'2026-05-02');
   INSERT INTO surveys VALUES (1004,3,'2026-05-02');

@@ -86,8 +86,7 @@ def get_path_detail(path_id: str, pause_ai: bool = False, dao: ProgressDAO = Dep
     # Emit path_started once
     if not is_public_deploy() and not dao.get_meta(f"path_started:{path.id}"):
         try:
-            dao.emit_event("path_started", path_id=path.id)
-            dao.set_meta(f"path_started:{path.id}", "1")
+            dao.emit_event("path_started", path_id=path.id, once_per_path=True)
         except Exception:
             pass
 
@@ -102,8 +101,8 @@ def get_path_detail(path_id: str, pause_ai: bool = False, dao: ProgressDAO = Dep
         probs, missing, prog, is_complete = resolved[m.id]
         if is_complete and not is_public_deploy() and not dao.get_meta(f"milestone_done:{path.id}:{m.id}"):
             try:
-                dao.emit_event("path_milestone_completed", path_id=path.id, milestone_id=m.id)
-                dao.set_meta(f"milestone_done:{path.id}:{m.id}", "1")
+                dao.emit_event("path_milestone_completed", path_id=path.id, milestone_id=m.id,
+                               once_per_path=True)
             except Exception:
                 pass
         prereqs_met = all(resolved[pid][3] for pid in m.prereqs if pid in resolved)

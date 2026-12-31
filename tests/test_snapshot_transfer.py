@@ -35,6 +35,203 @@ def check_history(db, count):
     assert [r["id"] for r in db.problem_attempts("sql", "same")] == ids[::-1]
 
 
+@pytest.fixture
+def checkpoint_devices(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from api.app import create_app
+    from api.deps import get_dao
+
+    monkeypatch.setenv("LS_AI_OFFLINE", "1")
+    monkeypatch.delenv("PUBLIC_DEPLOY", raising=False)
+    monkeypatch.delenv("RUNNER_SECURITY_MODE", raising=False)
+    with closing(ProgressDAO(str(tmp_path / "first.db"))) as a, closing(
+            ProgressDAO(str(tmp_path / "second.db"))) as b:
+        first, second = create_app(), create_app()
+        first.dependency_overrides[get_dao] = lambda: a
+        second.dependency_overrides[get_dao] = lambda: b
+        with TestClient(first) as client_a, TestClient(second) as client_b:
+            yield (a, client_a), (b, client_b)
+
+
+CHECKPOINT = "agent_dev/16_scoring_rubric/e05"
+
+
+def _checkpoint_lock(client, choice, reason, confidence="unknown"):
+    response = client.post("/api/self-check/lock", json={
+        "problem_id": CHECKPOINT, "phase": "practice", "choice": choice, "reason": reason, "confidence": confidence,
+    })
+    assert response.status_code == 200
+    return response.json()["answer"]
+
+
+def _checkpoint_submit(client, answer):
+    response = client.post("/api/self-check/submit", json={
+        "problem_id": CHECKPOINT, "phase": "practice", "answer": answer, "marks": ["hit"] * 3,
+    })
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_self_check_replay_uses_one_original_assessment_before_and_after_migration(checkpoint_devices):
+    (source_db, source), (target_db, target) = checkpoint_devices
+    answer = _checkpoint_lock(source, 1, "同一组作答依据", "high")
+    body = {"problem_id": CHECKPOINT, "phase": "practice", "answer": answer,
+            "marks": ["uncertain", "hit", "miss"]}
+    original = source.post("/api/self-check/submit", json=body).json()
+    assert (original["passed"], original["score"], original["uncertain_count"]) == (False, 6, 1)
+    changed = {**body, "answer": {**answer, "confidence": "low"}, "marks": ["hit"] * 3}
+    fields = ("phase", "passed", "score", "choice_correct", "rubric_states",
+              "uncertain_count", "confidence", "calibration", "history_only")
+    expected = {key: original[key] for key in fields}
+
+    for payload in (changed, body):
+        replay = source.post("/api/self-check/submit", json=payload).json()
+        assert {key: replay[key] for key in fields} == expected
+        assert replay["replayed"] and replay["attempt_id"] == original["attempt_id"]
+    assert source_db.event_count("self_check_assessed") == 1
+
+    next_answer = _checkpoint_lock(source, 1, "同一组作答依据", "medium")
+    new = _checkpoint_submit(source, next_answer)
+    assert not new["replayed"] and new["passed"] and new["score"] == 10
+    assert new["attempt_id"] != original["attempt_id"]
+    target_db.record_attempt_and_status("agent_dev", "agent_dev/16_scoring_rubric/e06", "独立作答", False, "")
+    _device_import(source, target)
+
+    imported_replay = target.post("/api/self-check/submit", json=changed).json()
+    assert {key: imported_replay[key] for key in fields} == expected
+    assert imported_replay["replayed"] and imported_replay["attempt_id"] != original["attempt_id"]
+    rows = [json.loads(line) for line in target.get("/api/data/research-export?format=jsonl").text.splitlines()]
+    exported = [row for row in rows if row["problem_id"] == CHECKPOINT]
+    assert [(row["passed"], row["rubric_uncertain_n"], row["confidence"]) for row in exported] == [
+        (0, 1, "high"), (1, 0, "medium"),
+    ]
+    assert imported_replay["attempt_id"] == exported[0]["attempt_id"]
+    assert target.get("/api/reports?days=7&format=json").json()["report"]["total_attempts"] == 3
+    assert target_db.get_status("agent_dev", CHECKPOINT) == "solved"
+    assert target_db.event_count("self_check_assessed") == 2
+
+
+def test_failed_write_can_retry_and_missing_historical_evidence_is_not_replaced(checkpoint_devices):
+    (db, client), _ = checkpoint_devices
+    answer = _checkpoint_lock(client, 1, "重试样例依据", "high")
+    body = {"problem_id": CHECKPOINT, "phase": "practice", "answer": answer, "marks": ["miss"] * 3}
+    with db.conn:
+        db.conn.execute("CREATE TRIGGER fail_attempt BEFORE INSERT ON attempts "
+                        "BEGIN SELECT RAISE(ABORT,'attempt write failed'); END")
+    assert client.post("/api/self-check/submit", json=body).status_code == 503
+    assert db.total_attempts() == 0 and db.event_count("self_check_assessed") == 0
+    assert db.get_status("agent_dev", CHECKPOINT) == "unseen"
+    with db.conn:
+        db.conn.execute("DROP TRIGGER fail_attempt")
+        db.conn.execute("CREATE TRIGGER fail_evidence BEFORE INSERT ON learning_events "
+                        "WHEN NEW.event_type='self_check_assessed' "
+                        "BEGIN SELECT RAISE(ABORT,'evidence write failed'); END")
+    saved = client.post("/api/self-check/submit", json=body).json()
+    assert not saved["passed"] and saved["score"] == 4
+    assert db.total_attempts() == 1 and db.event_count("self_check_assessed") == 0
+    with db.conn:
+        db.conn.execute("DROP TRIGGER fail_evidence")
+
+    replay = client.post("/api/self-check/submit", json={**body, "marks": ["hit"] * 3}).json()
+    assert replay["replayed"] and not replay["passed"] and replay["attempt_id"] == saved["attempt_id"]
+    assert replay["score"] is None and replay["choice_correct"] is None and replay["rubric_states"] == []
+    assert replay["confidence"] == "unknown" and replay["calibration"] == "unrated"
+    assert db.total_attempts() == 1 and db.event_count("self_check_assessed") == 0
+
+
+def test_historical_only_self_check_retains_its_save_status_on_replay(checkpoint_devices):
+    (db, client), _ = checkpoint_devices
+    earlier = _checkpoint_lock(client, 1, "较早作答")
+    later = _checkpoint_lock(client, 0, "较晚作答")
+    assert not _checkpoint_submit(client, later)["passed"]
+    before = db.conn.execute("SELECT * FROM review_state").fetchall()
+    first = _checkpoint_submit(client, earlier)
+    replay = _checkpoint_submit(client, earlier)
+    assert first["passed"] and first["history_only"] and not first["replayed"]
+    assert replay["passed"] and replay["history_only"] and replay["replayed"]
+    assert replay["attempt_id"] == first["attempt_id"]
+    assert db.get_status("agent_dev", CHECKPOINT) == "wrong"
+    assert db.conn.execute("SELECT * FROM review_state").fetchall() == before
+
+
+def _device_import(source, target):
+    archive = source.get("/api/data/export")
+    assert archive.status_code == 200
+    first = target.post("/api/data/import/confirm", json={"content": archive.text})
+    again = target.post("/api/data/import/confirm", json={"content": archive.text})
+    assert first.status_code == 200 and not first.json()["duplicate"]
+    assert again.status_code == 200 and again.json()["duplicate"]
+
+
+@pytest.mark.parametrize("different_clock_spelling", [False, True])
+def test_replay_after_import_uses_the_original_choice_at_an_identical_clock(
+        checkpoint_devices, monkeypatch, different_clock_spelling):
+    (db_a, client_a), (db_b, client_b) = checkpoint_devices
+    monkeypatch.setattr(ProgressDAO, "submission_time", lambda self: "2025-09-01 09:00:00.123456")
+    wrong = _checkpoint_lock(client_a, 0, "相同的作答备注")
+    right = _checkpoint_lock(client_b, 1, "相同的作答备注")
+    assert not _checkpoint_submit(client_a, wrong)["passed"]
+    assert _checkpoint_submit(client_b, right)["passed"]
+    if different_clock_spelling:
+        with db_b.conn:
+            db_b.conn.execute("UPDATE attempts SET ts='2025-09-01T09:00:00.123456Z'")
+        first = client_b.get("/api/problems/agent_dev/" + CHECKPOINT).json()["self_check"]
+        assert first["first_result"] and first["first_result"]["passed"]
+    _device_import(client_b, client_a)
+
+    wrong_replay, right_replay = _checkpoint_submit(client_a, wrong), _checkpoint_submit(client_a, right)
+    assert wrong_replay["replayed"] and not wrong_replay["passed"]
+    assert right_replay["replayed"] and right_replay["passed"]
+    assert db_a.attempt_count("agent_dev", CHECKPOINT) == 2
+    assert db_a.event_count("self_check_assessed") == 2
+    rows = [json.loads(line) for line in client_a.get("/api/data/research-export?format=jsonl").text.splitlines()]
+    assert [(row["passed"], row["choice_correct"]) for row in rows] == [(0, 0), (1, 1)]
+    assert client_a.get("/api/reports?days=7&format=json").json()["report"]["total_attempts"] == 2
+
+
+def test_unidentifiable_legacy_replay_does_not_choose_between_different_verdicts(
+        checkpoint_devices, monkeypatch):
+    (db_a, client_a), (_, client_b) = checkpoint_devices
+    monkeypatch.setattr(ProgressDAO, "submission_time", lambda self: "2025-09-01 09:00:00.123456")
+    first = _checkpoint_lock(client_a, 1, "相同的作答备注")
+    second = _checkpoint_lock(client_b, 1, "相同的作答备注")
+    request = {"problem_id": CHECKPOINT, "phase": "practice", "answer": first, "marks": ["miss"] * 3}
+    assert not client_a.post("/api/self-check/submit", json=request).json()["passed"]
+    assert _checkpoint_submit(client_b, second)["passed"]
+    _device_import(client_b, client_a)
+
+    replay = client_a.post("/api/self-check/submit", json=request)
+    assert replay.status_code == 409
+    assert "重新锁定" in replay.json()["detail"]
+    assert db_a.attempt_count("agent_dev", CHECKPOINT) == 2
+    assert db_a.event_count("self_check_assessed") == 2
+
+
+@pytest.mark.parametrize("receives_earlier", [False, True])
+def test_import_preserves_the_first_shared_answer_not_the_latest_metadata_edit(
+        checkpoint_devices, monkeypatch, receives_earlier):
+    (db_a, client_a), (db_b, client_b) = checkpoint_devices
+    earlier_stamp, later_stamp = "2025-09-01 08:00:00", "2025-09-01 09:00:00"
+    monkeypatch.setattr(ProgressDAO, "submission_time", lambda self: earlier_stamp)
+    earlier = _checkpoint_lock(client_a, 0, "较早的首答备注")
+    assert not _checkpoint_submit(client_a, earlier)["passed"]
+    monkeypatch.setattr(ProgressDAO, "submission_time", lambda self: later_stamp)
+    later = _checkpoint_lock(client_b, 1, "较晚的首答备注")
+    assert _checkpoint_submit(client_b, later)["passed"]
+    key = "pilot:first:practice:" + CHECKPOINT
+    for db, updated in [(db_a, earlier_stamp), (db_b, later_stamp)]:
+        with db.conn:
+            db.conn.execute("UPDATE meta SET updated_ts=? WHERE key=?", (updated, key))
+
+    target, source = (client_b, client_a) if receives_earlier else (client_a, client_b)
+    _device_import(source, target)
+    detail = target.get("/api/problems/agent_dev/" + CHECKPOINT)
+    view = detail.json()["self_check"]
+    assert view["first_answer"]["reason"] == "较早的首答备注"
+    assert view["first_result"]["passed"] is False
+    assert detail.json()["status"] == "solved"
+
+
 def test_overlapping_snapshots_same_millisecond_and_new_references(tmp_path):
     with closing(ProgressDAO(str(tmp_path / "a.db"))) as a, closing(ProgressDAO(str(tmp_path / "b.db"))) as b:
         submit(a)
