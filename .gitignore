@@ -24,3 +24,8 @@ frontend/.vite/
 
 # 2026-12-26 防止根目录 .env 误入
 .env
+
+# Local learning database snapshots and diagnostics
+/scripts/oneoff/**/prod_copy.db*
+/scripts/oneoff/probe_tags_222f/tags_out.json
+/scripts/oneoff/probe_tags_222f/tags_err.txt
