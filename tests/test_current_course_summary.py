@@ -95,8 +95,12 @@ def test_mistake_summary_never_reads_source_and_page_tolerates_resolved_rows(db)
     assert all("code" not in sql and "feedback" not in sql for sql in statements)
     db.record_attempt_and_status("cpp", "a", "", True, "")
     statements.clear()
-    page = db.mistake_page(sorted(index, key=lambda row: row["lang"], reverse=True))
+    # 两条 Python 记录可能同一时刻写入，也可能相隔一个时钟刻度。显式指定页面顺序。
+    by_key = {(row["lang"], row["problem_id"]): row for row in index}
+    selected = [by_key[key] for key in (("sql", "a"), ("python", "a"), ("cpp", "a"), ("python", "orphan"))]
+    page = db.mistake_page(selected)
     assert len(statements) == 1 and " IN (VALUES " in statements[0]
+    assert [(row["lang"], row["problem_id"]) for row in page] == [("sql", "a"), ("python", "a"), ("python", "orphan")]
     assert [row["code"] for row in page] == ["sql code", "python code", ""]
     assert [row["ai_feedback"] for row in page] == ["sql feedback", "python feedback", ""]
     assert db.mistake_page([]) == []
